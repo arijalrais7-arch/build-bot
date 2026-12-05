@@ -8,12 +8,12 @@ on:
         required: true
         type: string
       build_mode:
-        description: 'Build mode: release / debug'
+        description: 'Build mode'
         required: false
         default: 'release'
         type: string
       tag_name:
-        description: 'Tag name dari release'
+        description: 'Tag name'
         required: false
         type: string
       chat_id:
@@ -29,7 +29,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -47,21 +46,14 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Download & Extract Project ZIP
+      - name: Download and Extract ZIP
         run: |
-          echo "Downloading ZIP from: ${{ github.event.inputs.zip_url }}"
           curl -L "${{ github.event.inputs.zip_url }}" -o project.zip
           unzip -q project.zip -d extracted/
-          
           PUBSPEC=$(find extracted/ -name "pubspec.yaml" | head -1)
-          if [ -z "$PUBSPEC" ]; then
-            echo "ERROR: pubspec.yaml tidak ditemukan!"
-            exit 1
-          fi
-          
+          if [ -z "$PUBSPEC" ]; then echo "ERROR: pubspec.yaml not found"; exit 1; fi
           PROJECT_DIR=$(dirname "$PUBSPEC")
           echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
-          echo "Project ditemukan: $PROJECT_DIR"
 
       - name: Get App Info
         run: |
@@ -69,7 +61,6 @@ jobs:
           APP_VERSION=$(grep "^version:" ${{ env.PROJECT_DIR }}/pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
           echo "APP_NAME=$APP_NAME" >> $GITHUB_ENV
           echo "APP_VERSION=$APP_VERSION" >> $GITHUB_ENV
-          echo "App: $APP_NAME v$APP_VERSION"
 
       - name: Flutter pub get
         working-directory: ${{ env.PROJECT_DIR }}
@@ -80,14 +71,11 @@ jobs:
           PATCH=$(find $HOME/.pub-cache -name "DartBackgroundExecutor.java" 2>/dev/null | head -1)
           if [ -n "$PATCH" ] && grep -q "PluginRegistrantCallback" "$PATCH"; then
             sed -i '/PluginRegistrantCallback/d' "$PATCH"
-            echo "Patched!"
           fi
 
       - name: Build APK
         working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          flutter build apk --${{ github.event.inputs.build_mode }} --no-shrink
-          echo "Build selesai"
+        run: flutter build apk --${{ github.event.inputs.build_mode }} --no-shrink
 
       - name: Upload APK as Artifact
         uses: actions/upload-artifact@v4
@@ -96,7 +84,7 @@ jobs:
           path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/*.apk
           retention-days: 1
 
-      - name: Send APK to Telegram
+      - name: Send to Telegram
         if: ${{ github.event.inputs.bot_token != '' && github.event.inputs.chat_id != '' }}
         run: |
           APK=$(find ${{ env.PROJECT_DIR }}/build/app/outputs/ -name "*.apk" | head -1)
@@ -104,20 +92,13 @@ jobs:
           OUT="/tmp/${SAFE}_v${{ env.APP_VERSION }}.apk"
           cp "$APK" "$OUT"
           SIZE=$(du -sh "$OUT" | cut -f1)
-          
-          CAPTION="✅ Build Selesai!
-
-App: ${{ env.APP_NAME }}
-Version: ${{ env.APP_VERSION }}
-Mode: ${{ github.event.inputs.build_mode }}
-Size: $SIZE"
-          
+          CAPTION="✅ Build Selesai!\n\nApp: ${{ env.APP_NAME }}\nVersion: ${{ env.APP_VERSION }}\nMode: ${{ github.event.inputs.build_mode }}\nSize: $SIZE"
           curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendDocument" \
             -F "chat_id=${{ github.event.inputs.chat_id }}" \
             -F "document=@$OUT;filename=$(basename $OUT)" \
             -F "caption=$CAPTION"
 
-      - name: Notify Error to Telegram
+      - name: Notify Error
         if: failure() && github.event.inputs.bot_token != '' && github.event.inputs.chat_id != ''
         run: |
           curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendMessage" \
