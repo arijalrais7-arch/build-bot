@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       build_mode:
-        description: 'Build mode'
+        description: 'Build mode: release / debug / profile'
         required: false
         default: 'release'
         type: string
@@ -25,12 +25,12 @@ on:
         required: false
         type: string
       flutter_version:
-        description: 'Flutter version (kosong = auto detect)'
+        description: 'Flutter version (empty = auto 3.27.4)'
         required: false
-        default: ''
+        default: '3.27.4'
         type: string
       java_version:
-        description: 'Java version (17/21/11)'
+        description: 'Java version: 11 / 17 / 21'
         required: false
         default: '17'
         type: string
@@ -52,42 +52,22 @@ jobs:
 
       - name: Download and Extract ZIP
         run: |
-          echo "⬇️ Downloading..."
           curl -L "${{ github.event.inputs.zip_url }}" -o project.zip
           unzip -q project.zip -d extracted/
           PUBSPEC=$(find extracted/ -name "pubspec.yaml" | head -1)
           if [ -z "$PUBSPEC" ]; then
-            echo "❌ pubspec.yaml not found!"
+            echo "ERROR: pubspec.yaml not found!"
             exit 1
           fi
           PROJECT_DIR=$(dirname "$PUBSPEC")
           echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
-          echo "✅ Project: $PROJECT_DIR"
-
-      - name: Detect Flutter Version from pubspec
-        run: |
-          SDK_LINE=$(grep -A5 'flutter:' ${{ env.PROJECT_DIR }}/pubspec.yaml | grep 'sdk:' | head -1 | tr -d ' ')
-          echo "SDK constraint: $SDK_LINE"
-
-          INPUT_VER="${{ github.event.inputs.flutter_version }}"
-          if [ -n "$INPUT_VER" ]; then
-            FLUTTER_VER="$INPUT_VER"
-          else
-            FLUTTER_VER="3.27.4"
-          fi
-
-          echo "FLUTTER_VER=$FLUTTER_VER" >> $GITHUB_ENV
-          echo "✅ Flutter version: $FLUTTER_VER"
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: ${{ env.FLUTTER_VER }}
+          flutter-version: ${{ github.event.inputs.flutter_version || '3.27.4' }}
           channel: 'stable'
           cache: true
-
-      - name: Flutter doctor
-        run: flutter doctor -v || true
 
       - name: Get App Info
         run: |
@@ -95,7 +75,6 @@ jobs:
           APP_VERSION=$(grep "^version:" ${{ env.PROJECT_DIR }}/pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
           echo "APP_NAME=${APP_NAME:-app}" >> $GITHUB_ENV
           echo "APP_VERSION=${APP_VERSION:-1.0.0}" >> $GITHUB_ENV
-          echo "✅ App: $APP_NAME v$APP_VERSION"
 
       - name: Flutter pub get
         working-directory: ${{ env.PROJECT_DIR }}
@@ -103,9 +82,6 @@ jobs:
           flutter pub get 2>&1 | tee /tmp/pubget.log
           EXIT=${PIPESTATUS[0]}
           if [ $EXIT -ne 0 ]; then
-            echo "PUB_GET_LOG<<EOF" >> $GITHUB_ENV
-            tail -30 /tmp/pubget.log >> $GITHUB_ENV
-            echo "EOF" >> $GITHUB_ENV
             exit $EXIT
           fi
 
@@ -114,99 +90,76 @@ jobs:
           PATCH=$(find $HOME/.pub-cache -name "DartBackgroundExecutor.java" 2>/dev/null | head -1)
           if [ -n "$PATCH" ] && grep -q "PluginRegistrantCallback" "$PATCH"; then
             sed -i '/PluginRegistrantCallback/d' "$PATCH"
-            echo "✅ Patched DartBackgroundExecutor"
           fi
 
-      - name: Fix AndroidManifest (android:exported)
+      - name: Fix AndroidManifest exported
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           find . -name "AndroidManifest.xml" | while read f; do
             python3 - "$f" << 'PYEOF'
           import sys, re
           with open(sys.argv[1], 'r') as f:
-              content = f.read()
-          pattern = r'(<activity\b(?![^>]*android:exported)[^>]*)(>|/>)'
-          replacement = r'\1 android:exported="true"\2'
-          new_content = re.sub(pattern, replacement, content)
-          if new_content != content:
+              c = f.read()
+          new_c = re.sub(r'(<activity\b(?![^>]*android:exported)[^>]*)(>|/>)', r'\1 android:exported="true"\2', c)
+          if new_c != c:
               with open(sys.argv[1], 'w') as f:
-                  f.write(new_content)
-              print(f"Fixed: {sys.argv[1]}")
+                  f.write(new_c)
           PYEOF
           done || true
 
       - name: Build APK
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          MODE="${{ github.event.inputs.build_mode }}"
-          echo "🔨 Building APK mode: $MODE"
-          flutter build apk --$MODE --no-shrink 2>&1 | tee /tmp/build.log
+          flutter build apk --${{ github.event.inputs.build_mode }} --no-shrink 2>&1 | tee /tmp/build.log
           EXIT=${PIPESTATUS[0]}
-          
           if [ $EXIT -ne 0 ]; then
-            echo "BUILD_FAILED=true" >> $GITHUB_ENV
-            # Ambil 50 baris error terakhir
-            ERROR_LOG=$(tail -50 /tmp/build.log)
-            echo "BUILD_ERROR_LOG<<ENDOFLOG" >> $GITHUB_ENV
-            echo "$ERROR_LOG" >> $GITHUB_ENV
-            echo "ENDOFLOG" >> $GITHUB_ENV
             exit $EXIT
           fi
-          
-          echo "✅ Build success!"
 
       - name: Find APK
         if: success()
         run: |
           APK=$(find ${{ env.PROJECT_DIR }}/build/app/outputs/ -name "*.apk" | head -1)
-          if [ -z "$APK" ]; then
-            echo "❌ APK not found after build"
-            exit 1
-          fi
           SAFE=$(echo "${{ env.APP_NAME }}" | tr ' ' '_' | tr -cd '[:alnum:]_-')
           OUT="/tmp/${SAFE}_v${{ env.APP_VERSION }}_${{ github.event.inputs.build_mode }}.apk"
           cp "$APK" "$OUT"
           echo "APK_PATH=$OUT" >> $GITHUB_ENV
           echo "APK_SIZE=$(du -sh $OUT | cut -f1)" >> $GITHUB_ENV
-          echo "✅ APK: $OUT"
 
       - name: Upload APK as Artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: APK-${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ github.event.inputs.build_mode }}
+          name: APK-${{ env.APP_NAME }}-${{ env.APP_VERSION }}
           path: ${{ env.APK_PATH }}
           retention-days: 3
 
       - name: Send APK to Telegram
         if: success() && github.event.inputs.bot_token != '' && github.event.inputs.chat_id != ''
         run: |
-          CAPTION="✅ *Build Selesai!*
+          CAPTION="Build Sukses!
 
-📦 App: \`${{ env.APP_NAME }}\`
-🔖 Version: \`${{ env.APP_VERSION }}\`
-⚙️ Mode: \`${{ github.event.inputs.build_mode }}\`
-🐦 Flutter: \`${{ env.FLUTTER_VER }}\`
-☕ Java: \`${{ github.event.inputs.java_version || '17' }}\`
-📏 Size: \`${{ env.APK_SIZE }}\`
-⏱️ \`$(date '+%d/%m/%Y %H:%M')\`"
+App: ${{ env.APP_NAME }}
+Version: ${{ env.APP_VERSION }}
+Mode: ${{ github.event.inputs.build_mode }}
+Flutter: ${{ github.event.inputs.flutter_version }}
+Java: ${{ github.event.inputs.java_version }}
+Size: ${{ env.APK_SIZE }}"
 
           curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendDocument" \
             -F "chat_id=${{ github.event.inputs.chat_id }}" \
             -F "document=@${{ env.APK_PATH }};filename=$(basename ${{ env.APK_PATH }})" \
-            -F "caption=$CAPTION" \
-            -F "parse_mode=Markdown"
+            -F "caption=$CAPTION"
 
-      - name: Collect Full Error Log
+      - name: Collect Error Log
         if: failure()
         run: |
           echo "=== BUILD LOG ===" > /tmp/full_error.txt
-          cat /tmp/build.log >> /tmp/full_error.txt 2>/dev/null || echo "No build log" >> /tmp/full_error.txt
+          cat /tmp/build.log >> /tmp/full_error.txt 2>/dev/null || true
           echo "=== PUB GET LOG ===" >> /tmp/full_error.txt
-          cat /tmp/pubget.log >> /tmp/full_error.txt 2>/dev/null || echo "No pub get log" >> /tmp/full_error.txt
-          echo "ERROR_FILE_READY=true" >> $GITHUB_ENV
+          cat /tmp/pubget.log >> /tmp/full_error.txt 2>/dev/null || true
 
-      - name: Upload Error Log as Artifact
+      - name: Upload Error Log
         if: failure()
         uses: actions/upload-artifact@v4
         with:
@@ -217,42 +170,32 @@ jobs:
       - name: Send Error to Telegram
         if: failure() && github.event.inputs.bot_token != '' && github.event.inputs.chat_id != ''
         run: |
-          # Ambil 30 baris terakhir dari build log
-          ERROR_SNIPPET=""
+          ERROR_LOG=""
           if [ -f /tmp/build.log ]; then
-            ERROR_SNIPPET=$(tail -30 /tmp/build.log | head -c 3500)
+            ERROR_LOG=$(tail -40 /tmp/build.log | head -c 3500)
           fi
-
-          if [ -z "$ERROR_SNIPPET" ] && [ -f /tmp/pubget.log ]; then
-            ERROR_SNIPPET=$(tail -20 /tmp/pubget.log | head -c 3500)
+          if [ -z "$ERROR_LOG" ] && [ -f /tmp/pubget.log ]; then
+            ERROR_LOG=$(tail -20 /tmp/pubget.log | head -c 3500)
           fi
-
-          if [ -z "$ERROR_SNIPPET" ]; then
-            ERROR_SNIPPET="Tidak ada log tersedia. Cek manual di Actions."
+          if [ -z "$ERROR_LOG" ]; then
+            ERROR_LOG="No log available. Check: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           fi
-
-          MSG="❌ *BUILD FAILED*
-
-📦 App: \`${{ env.APP_NAME }}\`
-⚙️ Mode: \`${{ github.event.inputs.build_mode }}\`
-🐦 Flutter: \`${{ env.FLUTTER_VER }}\`
-
-📋 *Error Log:*
-\`\`\`
-${ERROR_SNIPPET}
-\`\`\`
-
-🔗 Full log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
           curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendMessage" \
             -d "chat_id=${{ github.event.inputs.chat_id }}" \
-            -d "text=$MSG" \
-            -d "parse_mode=Markdown"
+            -d "text=BUILD FAILED
 
-          # Kirim file log kalau ada
+App: ${{ env.APP_NAME }}
+Mode: ${{ github.event.inputs.build_mode }}
+
+Error Log:
+${ERROR_LOG}
+
+Full log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
           if [ -f /tmp/full_error.txt ]; then
             curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendDocument" \
               -F "chat_id=${{ github.event.inputs.chat_id }}" \
               -F "document=@/tmp/full_error.txt;filename=error_log.txt" \
-              -F "caption=📋 Full error log build ${{ env.APP_NAME }}"
+              -F "caption=Full error log"
           fi
