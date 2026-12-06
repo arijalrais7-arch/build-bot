@@ -100,7 +100,7 @@ jobs:
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
-          java-version: ${{ github.event.inputs.java_version || '17' }}
+          java-version: ${{ github.event.inputs.java_version }}
           distribution: 'temurin'
 
       - name: Setup Flutter
@@ -160,7 +160,8 @@ jobs:
           GRADLE_PROPS="android/gradle/wrapper/gradle-wrapper.properties"
           if [ -f "$GRADLE_PROPS" ]; then
             # Pastikan Gradle version compatible dengan Java yang dipakai
-            JAVA_VER="${{ github.event.inputs.java_version || '17' }}"
+            JAVA_VER="${{ github.event.inputs.java_version }}"
+            JAVA_VER="${JAVA_VER:-17}"
             if [ "$JAVA_VER" = "21" ]; then
               # Java 21 butuh Gradle 8.4+
               sed -i 's|gradle-[0-9.]*-|gradle-8.5-|g' "$GRADLE_PROPS"
@@ -229,7 +230,9 @@ jobs:
       - name: Send APK to Telegram
         if: success() && github.event.inputs.bot_token != '' && github.event.inputs.chat_id != ''
         run: |
-          CAPTION=$(printf "Build Sukses!\n\nApp: ${{ env.APP_NAME }}\nVersion: ${{ env.APP_VERSION }}\nMode: ${{ github.event.inputs.build_mode }}\nFlutter: ${{ env.FLUTTER_VER }}\nJava: ${{ github.event.inputs.java_version || \'17\' }}\nSize: ${{ env.APK_SIZE }}")
+          JAVA_VER="${{ github.event.inputs.java_version }}"
+          JAVA_VER="${JAVA_VER:-17}"
+          CAPTION="Build Sukses! App=${{ env.APP_NAME }} Ver=${{ env.APP_VERSION }} Mode=${{ github.event.inputs.build_mode }} Flutter=${{ env.FLUTTER_VER }} Java=${JAVA_VER} Size=${{ env.APK_SIZE }}"
 
           curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendDocument" \
             -F "chat_id=${{ github.event.inputs.chat_id }}" \
