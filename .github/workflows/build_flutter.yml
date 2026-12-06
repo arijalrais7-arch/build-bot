@@ -229,14 +229,7 @@ jobs:
       - name: Send APK to Telegram
         if: success() && github.event.inputs.bot_token != '' && github.event.inputs.chat_id != ''
         run: |
-          CAPTION="Build Sukses!
-
-App: ${{ env.APP_NAME }}
-Version: ${{ env.APP_VERSION }}
-Mode: ${{ github.event.inputs.build_mode }}
-Flutter: ${{ env.FLUTTER_VER }}
-Java: ${{ github.event.inputs.java_version || '17' }}
-Size: ${{ env.APK_SIZE }}"
+          CAPTION=$(printf "Build Sukses!\n\nApp: ${{ env.APP_NAME }}\nVersion: ${{ env.APP_VERSION }}\nMode: ${{ github.event.inputs.build_mode }}\nFlutter: ${{ env.FLUTTER_VER }}\nJava: ${{ github.event.inputs.java_version || \'17\' }}\nSize: ${{ env.APK_SIZE }}")
 
           curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendDocument" \
             -F "chat_id=${{ github.event.inputs.chat_id }}" \
@@ -273,17 +266,10 @@ Size: ${{ env.APK_SIZE }}"
             ERROR_LOG="No log. Check: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           fi
 
+          MSG=$(printf "BUILD FAILED\n\nApp: ${{ env.APP_NAME }}\nMode: ${{ github.event.inputs.build_mode }}\nFlutter: ${{ env.FLUTTER_VER }}\n\n%s\n\nLog: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" "$ERROR_LOG")
           curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendMessage" \
             -d "chat_id=${{ github.event.inputs.chat_id }}" \
-            -d "text=BUILD FAILED
-
-App: ${{ env.APP_NAME }}
-Mode: ${{ github.event.inputs.build_mode }}
-Flutter: ${{ env.FLUTTER_VER }}
-
-${ERROR_LOG}
-
-Log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            --data-urlencode "text=$MSG"
 
           if [ -f /tmp/full_error.txt ]; then
             curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendDocument" \
