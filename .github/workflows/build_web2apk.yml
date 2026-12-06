@@ -22,14 +22,14 @@ on:
         type: string
       chat_id:
         description: 'Telegram Chat ID'
-        required: true
+        required: false
         type: string
       bot_token:
         description: 'Telegram Bot Token'
-        required: true
+        required: false
         type: string
       icon_url:
-        description: 'URL Icon App (opsional, PNG/JPG)'
+        description: 'URL Icon App (opsional)'
         required: false
         type: string
       orientation:
@@ -41,294 +41,232 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
 
     steps:
-      - name: 📦 Checkout
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: ☕ Setup Java 17
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: 🐦 Setup Flutter
+      - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.27.4'
           channel: 'stable'
           cache: true
 
-      - name: 🔧 Install tools
-        run: |
-          sudo apt-get install -y imagemagick wget
+      - name: Install tools
+        run: sudo apt-get install -y imagemagick wget || true
 
-      - name: 🌐 Generate Web2APK Flutter Project
+      - name: Generate Flutter Web2APK Project
         run: |
           APP_NAME="${{ github.event.inputs.app_name }}"
           PKG="${{ github.event.inputs.package_name }}"
           WEB_URL="${{ github.event.inputs.web_url }}"
           VERSION="${{ github.event.inputs.app_version }}"
           ORIENTATION="${{ github.event.inputs.orientation }}"
-          
-          flutter create --org "$(echo $PKG | rev | cut -d. -f2- | rev)" \
-            --project-name "$(echo $PKG | rev | cut -d. -f1 | rev)" \
-            --platforms android \
-            web2apk_project
-          
+          ORG=$(echo "$PKG" | rev | cut -d. -f2- | rev)
+          PROJ=$(echo "$PKG" | rev | cut -d. -f1 | rev)
+
+          flutter create --org "$ORG" --project-name "$PROJ" --platforms android web2apk_project
+
           cd web2apk_project
-          
-          # Update pubspec
-          cat > pubspec.yaml << EOF
-          name: $(echo $PKG | rev | cut -d. -f1 | rev)
-          description: Web wrapper app - $APP_NAME
+
+          cat > pubspec.yaml << PUBEOF
+          name: $PROJ
+          description: Web wrapper - $APP_NAME
           version: $VERSION+1
-          
           environment:
             sdk: '>=3.0.0 <4.0.0'
-          
           dependencies:
             flutter:
               sdk: flutter
             webview_flutter: ^4.10.0
             webview_flutter_android: ^4.3.0
             connectivity_plus: ^6.1.4
-          
           flutter:
             uses-material-design: true
-            assets:
-              - assets/
-          EOF
-          
-          # Buat main.dart - full webview wrapper
-          mkdir -p lib
-          cat > lib/main.dart << 'DART'
+          PUBEOF
+
+          mkdir -p lib assets
+
+          cat > lib/main.dart << 'DARTEOF'
           import 'package:flutter/material.dart';
           import 'package:flutter/services.dart';
           import 'package:webview_flutter/webview_flutter.dart';
           import 'package:connectivity_plus/connectivity_plus.dart';
-          
+
           void main() {
             WidgetsFlutterBinding.ensureInitialized();
-            SystemChrome.setPreferredOrientations([
-              DeviceOrientation.portraitUp,
-            ]);
+            SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
             runApp(const MyApp());
           }
-          
+
           class MyApp extends StatelessWidget {
             const MyApp({super.key});
-          
             @override
             Widget build(BuildContext context) {
               return MaterialApp(
-                title: 'WEB_APP_NAME',
+                title: 'APP_TITLE',
                 debugShowCheckedModeBanner: false,
-                theme: ThemeData(
-                  colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
-                  useMaterial3: true,
-                ),
                 home: const WebViewPage(),
               );
             }
           }
-          
+
           class WebViewPage extends StatefulWidget {
             const WebViewPage({super.key});
-          
             @override
             State<WebViewPage> createState() => _WebViewPageState();
           }
-          
+
           class _WebViewPageState extends State<WebViewPage> {
             late final WebViewController _controller;
-            bool _isLoading = true;
-            bool _hasError = false;
-            bool _isOffline = false;
-          
+            bool _loading = true;
+            bool _error = false;
+
             @override
             void initState() {
               super.initState();
-              _checkConnectivity();
-              _initWebView();
-            }
-          
-            Future<void> _checkConnectivity() async {
-              final result = await Connectivity().checkConnectivity();
-              setState(() {
-                _isOffline = result == ConnectivityResult.none;
-              });
-            }
-          
-            void _initWebView() {
               _controller = WebViewController()
                 ..setJavaScriptMode(JavaScriptMode.unrestricted)
-                ..setBackgroundColor(Colors.white)
-                ..setNavigationDelegate(
-                  NavigationDelegate(
-                    onPageStarted: (_) => setState(() { _isLoading = true; _hasError = false; }),
-                    onPageFinished: (_) => setState(() => _isLoading = false),
-                    onWebResourceError: (_) => setState(() { _hasError = true; _isLoading = false; }),
-                    onNavigationRequest: (request) => NavigationDecision.navigate,
-                  ),
-                )
-                ..loadRequest(Uri.parse('WEB_TARGET_URL'));
+                ..setNavigationDelegate(NavigationDelegate(
+                  onPageStarted: (_) => setState(() { _loading = true; _error = false; }),
+                  onPageFinished: (_) => setState(() => _loading = false),
+                  onWebResourceError: (_) => setState(() { _error = true; _loading = false; }),
+                ))
+                ..loadRequest(Uri.parse('TARGET_URL'));
             }
-          
+
             @override
             Widget build(BuildContext context) {
-              if (_isOffline) {
-                return Scaffold(
-                  body: Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.wifi_off, size: 80, color: Colors.grey),
-                        const SizedBox(height: 16),
-                        const Text('Tidak ada koneksi internet', style: TextStyle(fontSize: 18)),
-                        const SizedBox(height: 16),
-                        ElevatedButton(
-                          onPressed: () async {
-                            await _checkConnectivity();
-                            if (!_isOffline) _controller.reload();
-                          },
-                          child: const Text('Coba Lagi'),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              }
-          
               return Scaffold(
                 body: SafeArea(
                   child: Stack(
                     children: [
                       WebViewWidget(controller: _controller),
-                      if (_isLoading)
-                        const Center(child: CircularProgressIndicator()),
-                      if (_hasError && !_isLoading)
-                        Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              const Icon(Icons.error_outline, size: 80, color: Colors.red),
-                              const SizedBox(height: 16),
-                              const Text('Gagal memuat halaman'),
-                              ElevatedButton(
-                                onPressed: () => _controller.reload(),
-                                child: const Text('Reload'),
-                              ),
-                            ],
-                          ),
+                      if (_loading) const Center(child: CircularProgressIndicator()),
+                      if (_error && !_loading) Center(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Text('Gagal memuat halaman'),
+                            ElevatedButton(
+                              onPressed: () => _controller.reload(),
+                              child: const Text('Reload'),
+                            ),
+                          ],
                         ),
+                      ),
                     ],
                   ),
                 ),
               );
             }
           }
-          DART
-          
-          # Replace placeholder
-          sed -i "s|WEB_APP_NAME|$APP_NAME|g" lib/main.dart
-          sed -i "s|WEB_TARGET_URL|$WEB_URL|g" lib/main.dart
-          
-          # Update AndroidManifest
-          cat > android/app/src/main/AndroidManifest.xml << EOF
+          DARTEOF
+
+          sed -i "s|APP_TITLE|$APP_NAME|g" lib/main.dart
+          sed -i "s|TARGET_URL|$WEB_URL|g" lib/main.dart
+
+          cat > android/app/src/main/AndroidManifest.xml << MANEOF
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.INTERNET"/>
-              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
-              <application
-                  android:label="$APP_NAME"
-                  android:name="\${applicationName}"
-                  android:icon="@mipmap/ic_launcher"
-                  android:usesCleartextTraffic="true">
-                  <activity
-                      android:name=".MainActivity"
-                      android:exported="true"
-                      android:launchMode="singleTop"
-                      android:screenOrientation="$ORIENTATION"
-                      android:theme="@style/LaunchTheme"
-                      android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
-                      android:hardwareAccelerated="true"
-                      android:windowSoftInputMode="adjustResize">
-                      <meta-data
-                          android:name="io.flutter.embedding.android.NormalTheme"
-                          android:resource="@style/NormalTheme"/>
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN"/>
-                          <category android:name="android.intent.category.LAUNCHER"/>
-                      </intent-filter>
-                  </activity>
-              </application>
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+            <application
+              android:label="$APP_NAME"
+              android:name="\${applicationName}"
+              android:icon="@mipmap/ic_launcher"
+              android:usesCleartextTraffic="true">
+              <activity
+                android:name=".MainActivity"
+                android:exported="true"
+                android:launchMode="singleTop"
+                android:screenOrientation="$ORIENTATION"
+                android:theme="@style/LaunchTheme"
+                android:hardwareAccelerated="true"
+                android:windowSoftInputMode="adjustResize">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
           </manifest>
-          EOF
-          
-          mkdir -p assets
+          MANEOF
+
           echo "PROJECT_DIR=$PWD" >> $GITHUB_ENV
 
-      - name: 🖼️ Download & Set Icon
+      - name: Download Icon
+        if: github.event.inputs.icon_url != ''
         run: |
-          if [ -n "${{ github.event.inputs.icon_url }}" ]; then
-            wget -q "${{ github.event.inputs.icon_url }}" -O /tmp/icon_original.png || \
-            curl -sL "${{ github.event.inputs.icon_url }}" -o /tmp/icon_original.png
-            
-            # Generate semua ukuran icon
-            declare -A SIZES=(
-              ["mipmap-mdpi"]=48
-              ["mipmap-hdpi"]=72
-              ["mipmap-xhdpi"]=96
-              ["mipmap-xxhdpi"]=144
-              ["mipmap-xxxhdpi"]=192
-            )
-            
-            for FOLDER in "${!SIZES[@]}"; do
-              SIZE="${SIZES[$FOLDER]}"
+          wget -q "${{ github.event.inputs.icon_url }}" -O /tmp/icon.png || true
+          if [ -f /tmp/icon.png ]; then
+            for FOLDER in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+              case $FOLDER in
+                mipmap-mdpi) SIZE=48 ;;
+                mipmap-hdpi) SIZE=72 ;;
+                mipmap-xhdpi) SIZE=96 ;;
+                mipmap-xxhdpi) SIZE=144 ;;
+                mipmap-xxxhdpi) SIZE=192 ;;
+              esac
               mkdir -p "${{ env.PROJECT_DIR }}/android/app/src/main/res/$FOLDER"
-              convert /tmp/icon_original.png -resize "${SIZE}x${SIZE}" \
-                "${{ env.PROJECT_DIR }}/android/app/src/main/res/$FOLDER/ic_launcher.png"
+              convert /tmp/icon.png -resize "${SIZE}x${SIZE}" \
+                "${{ env.PROJECT_DIR }}/android/app/src/main/res/$FOLDER/ic_launcher.png" || true
             done
-            echo "✅ Icon set!"
           fi
 
-      - name: 📦 Flutter pub get
+      - name: Flutter pub get
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter pub get
 
-      - name: 🏗️ Build APK
+      - name: Build APK
         working-directory: ${{ env.PROJECT_DIR }}
-        run: flutter build apk --release --no-shrink
+        run: flutter build apk --release --no-shrink 2>&1 | tee /tmp/build.log
 
-      - name: 📤 Upload ke Telegram
+      - name: Find and prepare APK
+        if: success()
         run: |
           APP_NAME="${{ github.event.inputs.app_name }}"
-          SAFE_NAME=$(echo "$APP_NAME" | tr ' ' '_')
           VERSION="${{ github.event.inputs.app_version }}"
-          
           APK=$(find ${{ env.PROJECT_DIR }}/build/app/outputs/ -name "*.apk" | head -1)
-          cp "$APK" "/tmp/${SAFE_NAME}_v${VERSION}.apk"
-          SIZE=$(du -sh "/tmp/${SAFE_NAME}_v${VERSION}.apk" | cut -f1)
-          
-          CAPTION="✅ *Web2APK Selesai!*
+          SAFE=$(echo "$APP_NAME" | tr ' ' '_' | tr -cd '[:alnum:]_-')
+          OUT="/tmp/${SAFE}_v${VERSION}.apk"
+          cp "$APK" "$OUT"
+          echo "APK_PATH=$OUT" >> $GITHUB_ENV
+          echo "APK_SIZE=$(du -sh $OUT | cut -f1)" >> $GITHUB_ENV
 
-🌐 URL: \`${{ github.event.inputs.web_url }}\`
-📦 App: \`$APP_NAME\`
-📋 Package: \`${{ github.event.inputs.package_name }}\`
-🔖 Version: \`$VERSION\`
-📏 Size: \`$SIZE\`"
-          
+      - name: Upload APK as Artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Web2APK-${{ github.event.inputs.app_name }}
+          path: ${{ env.APK_PATH }}
+          retention-days: 3
+
+      - name: Send APK to Telegram
+        if: success() && github.event.inputs.bot_token != '' && github.event.inputs.chat_id != ''
+        run: |
+          APP_NAME="${{ github.event.inputs.app_name }}"
+          VERSION="${{ github.event.inputs.app_version }}"
+          CAPTION="Web2APK Sukses! App=${APP_NAME} Ver=${VERSION} URL=${{ github.event.inputs.web_url }} Size=${{ env.APK_SIZE }}"
           curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendDocument" \
             -F "chat_id=${{ github.event.inputs.chat_id }}" \
-            -F "document=@/tmp/${SAFE_NAME}_v${VERSION}.apk;filename=${SAFE_NAME}_v${VERSION}.apk" \
-            -F "caption=$CAPTION" \
-            -F "parse_mode=Markdown"
+            -F "document=@${{ env.APK_PATH }};filename=$(basename ${{ env.APK_PATH }})" \
+            -F "caption=$CAPTION"
 
-      - name: ❌ Notify Error
-        if: failure()
+      - name: Send Error to Telegram
+        if: failure() && github.event.inputs.bot_token != '' && github.event.inputs.chat_id != ''
         run: |
+          ERROR_LOG=""
+          if [ -f /tmp/build.log ]; then
+            ERROR_LOG=$(tail -30 /tmp/build.log | head -c 3000)
+          fi
           curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendMessage" \
             -d "chat_id=${{ github.event.inputs.chat_id }}" \
-            -d "text=❌ Web2APK Gagal! Logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
-            -d "parse_mode=Markdown"
+            -d "text=Web2APK FAILED App=${{ github.event.inputs.app_name }} ${ERROR_LOG}"
