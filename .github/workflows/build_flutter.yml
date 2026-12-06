@@ -1,258 +1,117 @@
 name: Build Flutter APK
-
 on:
   workflow_dispatch:
     inputs:
       zip_url:
-        description: 'Direct URL to Flutter project ZIP'
+        description: Flutter project ZIP URL
         required: true
-        type: string
       build_mode:
-        description: 'Build mode'
+        description: release or debug
         required: false
-        default: 'release'
-        type: string
+        default: release
       tag_name:
-        description: 'Tag name'
+        description: Tag name
         required: false
-        type: string
       chat_id:
-        description: 'Telegram Chat ID'
+        description: Telegram Chat ID
         required: false
-        type: string
       bot_token:
-        description: 'Telegram Bot Token'
+        description: Telegram Bot Token
         required: false
-        type: string
       flutter_version:
-        description: 'Flutter version (kosong = auto detect)'
+        description: Flutter version
         required: false
-        default: ''
-        type: string
+        default: 3.27.4
       java_version:
-        description: 'Java version (17/21/11)'
+        description: Java 11 17 or 21
         required: false
-        default: '17'
-        type: string
-
+        default: "17"
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
-          java-version: ${{ github.event.inputs.java_version || '17' }}
-          distribution: 'temurin'
-
-      - name: Download and Extract ZIP
+          java-version: ${{ github.event.inputs.java_version }}
+          distribution: temurin
+      - name: Download ZIP
         run: |
-          echo "⬇️ Downloading..."
           curl -L "${{ github.event.inputs.zip_url }}" -o project.zip
           unzip -q project.zip -d extracted/
           PUBSPEC=$(find extracted/ -name "pubspec.yaml" | head -1)
-          if [ -z "$PUBSPEC" ]; then
-            echo "❌ pubspec.yaml not found!"
-            exit 1
-          fi
+          if [ -z "$PUBSPEC" ]; then echo "No pubspec.yaml!"; exit 1; fi
           PROJECT_DIR=$(dirname "$PUBSPEC")
           echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
-          echo "✅ Project: $PROJECT_DIR"
-
-      - name: Detect Flutter Version from pubspec
-        run: |
-          SDK_LINE=$(grep -A5 'flutter:' ${{ env.PROJECT_DIR }}/pubspec.yaml | grep 'sdk:' | head -1 | tr -d ' ')
-          echo "SDK constraint: $SDK_LINE"
-
-          INPUT_VER="${{ github.event.inputs.flutter_version }}"
-          if [ -n "$INPUT_VER" ]; then
-            FLUTTER_VER="$INPUT_VER"
-          else
-            FLUTTER_VER="3.27.4"
-          fi
-
-          echo "FLUTTER_VER=$FLUTTER_VER" >> $GITHUB_ENV
-          echo "✅ Flutter version: $FLUTTER_VER"
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VER }}
-          channel: 'stable'
-          cache: true
-
-      - name: Flutter doctor
-        run: flutter doctor -v || true
-
-      - name: Get App Info
-        run: |
-          APP_NAME=$(grep "^name:" ${{ env.PROJECT_DIR }}/pubspec.yaml | awk '{print $2}')
-          APP_VERSION=$(grep "^version:" ${{ env.PROJECT_DIR }}/pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          APP_NAME=$(grep "^name:" "$PROJECT_DIR/pubspec.yaml" | awk '{print $2}')
+          APP_VER=$(grep "^version:" "$PROJECT_DIR/pubspec.yaml" | awk '{print $2}' | cut -d+ -f1)
           echo "APP_NAME=${APP_NAME:-app}" >> $GITHUB_ENV
-          echo "APP_VERSION=${APP_VERSION:-1.0.0}" >> $GITHUB_ENV
-          echo "✅ App: $APP_NAME v$APP_VERSION"
-
-      - name: Flutter pub get
+          echo "APP_VER=${APP_VER:-1.0.0}" >> $GITHUB_ENV
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ github.event.inputs.flutter_version }}
+          channel: stable
+          cache: true
+      - name: Setup Android SDK
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "build-tools;34.0.0" "platforms;android-34" > /dev/null 2>&1 || true
+      - name: Pub get
         working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter pub get 2>&1 | tee /tmp/pubget.log
+      - name: Patch
         run: |
-          flutter pub get 2>&1 | tee /tmp/pubget.log
-          EXIT=${PIPESTATUS[0]}
-          if [ $EXIT -ne 0 ]; then
-            echo "PUB_GET_LOG<<EOF" >> $GITHUB_ENV
-            tail -30 /tmp/pubget.log >> $GITHUB_ENV
-            echo "EOF" >> $GITHUB_ENV
-            exit $EXIT
-          fi
-
-      - name: Patch DartBackgroundExecutor
-        run: |
-          PATCH=$(find $HOME/.pub-cache -name "DartBackgroundExecutor.java" 2>/dev/null | head -1)
-          if [ -n "$PATCH" ] && grep -q "PluginRegistrantCallback" "$PATCH"; then
-            sed -i '/PluginRegistrantCallback/d' "$PATCH"
-            echo "✅ Patched DartBackgroundExecutor"
-          fi
-
-      - name: Fix AndroidManifest (android:exported)
+          P=$(find $HOME/.pub-cache -name "DartBackgroundExecutor.java" 2>/dev/null | head -1)
+          if [ -n "$P" ] && grep -q "PluginRegistrantCallback" "$P"; then sed -i '/PluginRegistrantCallback/d' "$P"; fi
+      - name: Fix manifest
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           find . -name "AndroidManifest.xml" | while read f; do
-            python3 - "$f" << 'PYEOF'
-          import sys, re
-          with open(sys.argv[1], 'r') as f:
-              content = f.read()
-          pattern = r'(<activity\b(?![^>]*android:exported)[^>]*)(>|/>)'
-          replacement = r'\1 android:exported="true"\2'
-          new_content = re.sub(pattern, replacement, content)
-          if new_content != content:
-              with open(sys.argv[1], 'w') as f:
-                  f.write(new_content)
-              print(f"Fixed: {sys.argv[1]}")
-          PYEOF
-          done || true
-
-      - name: Build APK
+            python3 -c "
+          import sys,re
+          c=open('$f').read()
+          n=re.sub(r'(<activity\b(?![^>]*android:exported)[^>]*)(>|/>)',r'\1 android:exported=\"true\"\2',c)
+          if n!=c: open('$f','w').write(n)
+          " 2>/dev/null || true
+          done
+      - name: Build
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          MODE="${{ github.event.inputs.build_mode }}"
-          echo "🔨 Building APK mode: $MODE"
-          flutter build apk --$MODE --no-shrink 2>&1 | tee /tmp/build.log
-          EXIT=${PIPESTATUS[0]}
-          
-          if [ $EXIT -ne 0 ]; then
-            echo "BUILD_FAILED=true" >> $GITHUB_ENV
-            # Ambil 50 baris error terakhir
-            ERROR_LOG=$(tail -50 /tmp/build.log)
-            echo "BUILD_ERROR_LOG<<ENDOFLOG" >> $GITHUB_ENV
-            echo "$ERROR_LOG" >> $GITHUB_ENV
-            echo "ENDOFLOG" >> $GITHUB_ENV
-            exit $EXIT
-          fi
-          
-          echo "✅ Build success!"
-
-      - name: Find APK
+          flutter build apk --${{ github.event.inputs.build_mode }} --no-shrink 2>&1 | tee /tmp/build.log
+          if [ ${PIPESTATUS[0]} -ne 0 ]; then exit 1; fi
+      - name: Get APK
         if: success()
         run: |
           APK=$(find ${{ env.PROJECT_DIR }}/build/app/outputs/ -name "*.apk" | head -1)
-          if [ -z "$APK" ]; then
-            echo "❌ APK not found after build"
-            exit 1
-          fi
           SAFE=$(echo "${{ env.APP_NAME }}" | tr ' ' '_' | tr -cd '[:alnum:]_-')
-          OUT="/tmp/${SAFE}_v${{ env.APP_VERSION }}_${{ github.event.inputs.build_mode }}.apk"
+          OUT="/tmp/${SAFE}_v${{ env.APP_VER }}.apk"
           cp "$APK" "$OUT"
           echo "APK_PATH=$OUT" >> $GITHUB_ENV
           echo "APK_SIZE=$(du -sh $OUT | cut -f1)" >> $GITHUB_ENV
-          echo "✅ APK: $OUT"
-
-      - name: Upload APK as Artifact
+      - uses: actions/upload-artifact@v4
         if: success()
-        uses: actions/upload-artifact@v4
         with:
-          name: APK-${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ github.event.inputs.build_mode }}
+          name: APK-${{ env.APP_NAME }}-${{ env.APP_VER }}
           path: ${{ env.APK_PATH }}
           retention-days: 3
-
-      - name: Send APK to Telegram
+      - name: Send OK
         if: success() && github.event.inputs.bot_token != '' && github.event.inputs.chat_id != ''
         run: |
-          CAPTION="✅ *Build Selesai!*
-
-📦 App: \`${{ env.APP_NAME }}\`
-🔖 Version: \`${{ env.APP_VERSION }}\`
-⚙️ Mode: \`${{ github.event.inputs.build_mode }}\`
-🐦 Flutter: \`${{ env.FLUTTER_VER }}\`
-☕ Java: \`${{ github.event.inputs.java_version || '17' }}\`
-📏 Size: \`${{ env.APK_SIZE }}\`
-⏱️ \`$(date '+%d/%m/%Y %H:%M')\`"
-
           curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendDocument" \
             -F "chat_id=${{ github.event.inputs.chat_id }}" \
             -F "document=@${{ env.APK_PATH }};filename=$(basename ${{ env.APK_PATH }})" \
-            -F "caption=$CAPTION" \
-            -F "parse_mode=Markdown"
-
-      - name: Collect Full Error Log
-        if: failure()
-        run: |
-          echo "=== BUILD LOG ===" > /tmp/full_error.txt
-          cat /tmp/build.log >> /tmp/full_error.txt 2>/dev/null || echo "No build log" >> /tmp/full_error.txt
-          echo "=== PUB GET LOG ===" >> /tmp/full_error.txt
-          cat /tmp/pubget.log >> /tmp/full_error.txt 2>/dev/null || echo "No pub get log" >> /tmp/full_error.txt
-          echo "ERROR_FILE_READY=true" >> $GITHUB_ENV
-
-      - name: Upload Error Log as Artifact
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: error-log-${{ github.run_id }}
-          path: /tmp/full_error.txt
-          retention-days: 3
-
-      - name: Send Error to Telegram
+            -F "caption=Build OK ${{ env.APP_NAME }} v${{ env.APP_VER }} ${{ github.event.inputs.build_mode }} ${{ env.APK_SIZE }}"
+      - name: Send FAIL
         if: failure() && github.event.inputs.bot_token != '' && github.event.inputs.chat_id != ''
         run: |
-          # Ambil 30 baris terakhir dari build log
-          ERROR_SNIPPET=""
-          if [ -f /tmp/build.log ]; then
-            ERROR_SNIPPET=$(tail -30 /tmp/build.log | head -c 3500)
-          fi
-
-          if [ -z "$ERROR_SNIPPET" ] && [ -f /tmp/pubget.log ]; then
-            ERROR_SNIPPET=$(tail -20 /tmp/pubget.log | head -c 3500)
-          fi
-
-          if [ -z "$ERROR_SNIPPET" ]; then
-            ERROR_SNIPPET="Tidak ada log tersedia. Cek manual di Actions."
-          fi
-
-          MSG="❌ *BUILD FAILED*
-
-📦 App: \`${{ env.APP_NAME }}\`
-⚙️ Mode: \`${{ github.event.inputs.build_mode }}\`
-🐦 Flutter: \`${{ env.FLUTTER_VER }}\`
-
-📋 *Error Log:*
-\`\`\`
-${ERROR_SNIPPET}
-\`\`\`
-
-🔗 Full log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-
+          LOG=$(tail -40 /tmp/build.log 2>/dev/null | head -c 3000 || tail -20 /tmp/pubget.log 2>/dev/null | head -c 3000 || echo "no log")
           curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendMessage" \
             -d "chat_id=${{ github.event.inputs.chat_id }}" \
-            -d "text=$MSG" \
-            -d "parse_mode=Markdown"
-
-          # Kirim file log kalau ada
-          if [ -f /tmp/full_error.txt ]; then
-            curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendDocument" \
-              -F "chat_id=${{ github.event.inputs.chat_id }}" \
-              -F "document=@/tmp/full_error.txt;filename=error_log.txt" \
-              -F "caption=📋 Full error log build ${{ env.APP_NAME }}"
-          fi
+            -d "text=BUILD FAILED ${{ env.APP_NAME }} ${{ github.event.inputs.build_mode }} ${LOG}"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: error-${{ github.run_id }}
+          path: /tmp/build.log
+          retention-days: 3
