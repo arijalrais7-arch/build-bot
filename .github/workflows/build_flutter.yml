@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       build_mode:
-        description: 'Build mode: release / debug / profile'
+        description: 'Build mode'
         required: false
         default: 'release'
         type: string
@@ -25,12 +25,12 @@ on:
         required: false
         type: string
       flutter_version:
-        description: 'Flutter version (empty = auto detect from pubspec)'
+        description: 'Flutter version (kosong = auto detect)'
         required: false
         default: ''
         type: string
       java_version:
-        description: 'Java version: 11 / 17 / 21'
+        description: 'Java version (17/21/11)'
         required: false
         default: '17'
         type: string
@@ -44,64 +44,40 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ github.event.inputs.java_version || '17' }}
+          distribution: 'temurin'
+
       - name: Download and Extract ZIP
         run: |
+          echo "⬇️ Downloading..."
           curl -L "${{ github.event.inputs.zip_url }}" -o project.zip
           unzip -q project.zip -d extracted/
           PUBSPEC=$(find extracted/ -name "pubspec.yaml" | head -1)
           if [ -z "$PUBSPEC" ]; then
-            echo "ERROR: pubspec.yaml not found!"
+            echo "❌ pubspec.yaml not found!"
             exit 1
           fi
           PROJECT_DIR=$(dirname "$PUBSPEC")
           echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
-          echo "Found project: $PROJECT_DIR"
+          echo "✅ Project: $PROJECT_DIR"
 
-      - name: Detect Flutter and SDK version
+      - name: Detect Flutter Version from pubspec
         run: |
-          PUBSPEC="${{ env.PROJECT_DIR }}/pubspec.yaml"
+          SDK_LINE=$(grep -A5 'flutter:' ${{ env.PROJECT_DIR }}/pubspec.yaml | grep 'sdk:' | head -1 | tr -d ' ')
+          echo "SDK constraint: $SDK_LINE"
 
-          # App info
-          APP_NAME=$(grep "^name:" "$PUBSPEC" | awk '{print $2}')
-          APP_VERSION=$(grep "^version:" "$PUBSPEC" | awk '{print $2}' | cut -d'+' -f1)
-          echo "APP_NAME=${APP_NAME:-app}" >> $GITHUB_ENV
-          echo "APP_VERSION=${APP_VERSION:-1.0.0}" >> $GITHUB_ENV
-
-          # Flutter version - pakai input atau auto detect
           INPUT_VER="${{ github.event.inputs.flutter_version }}"
           if [ -n "$INPUT_VER" ]; then
             FLUTTER_VER="$INPUT_VER"
           else
-            # Coba baca dari .flutter-version atau pubspec environment
-            if [ -f "${{ env.PROJECT_DIR }}/.flutter-version" ]; then
-              FLUTTER_VER=$(cat "${{ env.PROJECT_DIR }}/.flutter-version" | tr -d '[:space:]')
-            else
-              # Default stable terbaru
-              FLUTTER_VER="3.27.4"
-            fi
+            FLUTTER_VER="3.27.4"
           fi
+
           echo "FLUTTER_VER=$FLUTTER_VER" >> $GITHUB_ENV
-          echo "Using Flutter: $FLUTTER_VER"
-
-          # Detect Kotlin version dari build.gradle
-          KOTLIN_VER=$(find ${{ env.PROJECT_DIR }}/android -name "*.gradle" -o -name "*.gradle.kts" 2>/dev/null | xargs grep -h "kotlin" 2>/dev/null | grep -oP '\d+\.\d+\.\d+' | head -1)
-          if [ -n "$KOTLIN_VER" ]; then
-            echo "KOTLIN_VER=$KOTLIN_VER" >> $GITHUB_ENV
-            echo "Detected Kotlin: $KOTLIN_VER"
-          fi
-
-          # Detect compileSdk
-          COMPILE_SDK=$(find ${{ env.PROJECT_DIR }}/android -name "*.gradle" -o -name "*.gradle.kts" 2>/dev/null | xargs grep -h "compileSdk" 2>/dev/null | grep -oP '\d+' | head -1)
-          if [ -n "$COMPILE_SDK" ]; then
-            echo "COMPILE_SDK=$COMPILE_SDK" >> $GITHUB_ENV
-            echo "Detected compileSdk: $COMPILE_SDK"
-          fi
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ github.event.inputs.java_version }}
-          distribution: 'temurin'
+          echo "✅ Flutter version: $FLUTTER_VER"
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -113,12 +89,13 @@ jobs:
       - name: Flutter doctor
         run: flutter doctor -v || true
 
-      - name: Setup Android SDK extras
+      - name: Get App Info
         run: |
-          # Install SDK tools yang mungkin dibutuhkan
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "build-tools;34.0.0" "platforms;android-34" > /dev/null 2>&1 || true
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "build-tools;33.0.0" "platforms;android-33" > /dev/null 2>&1 || true
+          APP_NAME=$(grep "^name:" ${{ env.PROJECT_DIR }}/pubspec.yaml | awk '{print $2}')
+          APP_VERSION=$(grep "^version:" ${{ env.PROJECT_DIR }}/pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          echo "APP_NAME=${APP_NAME:-app}" >> $GITHUB_ENV
+          echo "APP_VERSION=${APP_VERSION:-1.0.0}" >> $GITHUB_ENV
+          echo "✅ App: $APP_NAME v$APP_VERSION"
 
       - name: Flutter pub get
         working-directory: ${{ env.PROJECT_DIR }}
@@ -126,7 +103,9 @@ jobs:
           flutter pub get 2>&1 | tee /tmp/pubget.log
           EXIT=${PIPESTATUS[0]}
           if [ $EXIT -ne 0 ]; then
-            cat /tmp/pubget.log
+            echo "PUB_GET_LOG<<EOF" >> $GITHUB_ENV
+            tail -30 /tmp/pubget.log >> $GITHUB_ENV
+            echo "EOF" >> $GITHUB_ENV
             exit $EXIT
           fi
 
@@ -135,82 +114,53 @@ jobs:
           PATCH=$(find $HOME/.pub-cache -name "DartBackgroundExecutor.java" 2>/dev/null | head -1)
           if [ -n "$PATCH" ] && grep -q "PluginRegistrantCallback" "$PATCH"; then
             sed -i '/PluginRegistrantCallback/d' "$PATCH"
-            echo "Patched DartBackgroundExecutor"
+            echo "✅ Patched DartBackgroundExecutor"
           fi
 
-      - name: Fix AndroidManifest exported
+      - name: Fix AndroidManifest (android:exported)
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           find . -name "AndroidManifest.xml" | while read f; do
             python3 - "$f" << 'PYEOF'
           import sys, re
           with open(sys.argv[1], 'r') as f:
-              c = f.read()
-          new_c = re.sub(r'(<activity\b(?![^>]*android:exported)[^>]*)(>|/>)', r'\1 android:exported="true"\2', c)
-          if new_c != c:
+              content = f.read()
+          pattern = r'(<activity\b(?![^>]*android:exported)[^>]*)(>|/>)'
+          replacement = r'\1 android:exported="true"\2'
+          new_content = re.sub(pattern, replacement, content)
+          if new_content != content:
               with open(sys.argv[1], 'w') as f:
-                  f.write(new_c)
-              print("Fixed: " + sys.argv[1])
+                  f.write(new_content)
+              print(f"Fixed: {sys.argv[1]}")
           PYEOF
-          done || true
-
-      - name: Fix gradle wrapper properties
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          GRADLE_PROPS="android/gradle/wrapper/gradle-wrapper.properties"
-          if [ -f "$GRADLE_PROPS" ]; then
-            # Pastikan Gradle version compatible dengan Java yang dipakai
-            JAVA_VER="${{ github.event.inputs.java_version }}"
-            JAVA_VER="${JAVA_VER:-17}"
-            if [ "$JAVA_VER" = "21" ]; then
-              # Java 21 butuh Gradle 8.4+
-              sed -i 's|gradle-[0-9.]*-|gradle-8.5-|g' "$GRADLE_PROPS"
-            elif [ "$JAVA_VER" = "17" ]; then
-              # Java 17 aman dengan Gradle 7.5+
-              CURRENT=$(grep distributionUrl "$GRADLE_PROPS" | grep -oP 'gradle-\K[0-9.]+')
-              MAJOR=$(echo $CURRENT | cut -d. -f1)
-              if [ -n "$MAJOR" ] && [ "$MAJOR" -lt 7 ]; then
-                sed -i 's|gradle-[0-9.]*-|gradle-7.6.3-|g' "$GRADLE_PROPS"
-              fi
-            fi
-            echo "Gradle wrapper: $(grep distributionUrl $GRADLE_PROPS)"
-          fi
-
-      - name: Fix build.gradle namespace
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          # Auto-add namespace jika tidak ada (required Android Gradle Plugin 8+)
-          find android -name "build.gradle" -o -name "build.gradle.kts" 2>/dev/null | while read f; do
-            if grep -q "applicationId\|com.android" "$f" && ! grep -q "namespace" "$f"; then
-              PKG=$(grep -oP '(?<=applicationId ")[^"]+' "$f" | head -1)
-              if [ -n "$PKG" ]; then
-                sed -i "/android {/a\\    namespace \"$PKG\"" "$f"
-                echo "Added namespace $PKG to $f"
-              fi
-            fi
           done || true
 
       - name: Build APK
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          flutter build apk --${{ github.event.inputs.build_mode }} --no-shrink 2>&1 | tee /tmp/build.log
+          MODE="${{ github.event.inputs.build_mode }}"
+          echo "🔨 Building APK mode: $MODE"
+          flutter build apk --$MODE --no-shrink 2>&1 | tee /tmp/build.log
           EXIT=${PIPESTATUS[0]}
+          
           if [ $EXIT -ne 0 ]; then
-            echo "Build failed, trying with --debug as fallback..."
-            flutter build apk --debug --no-shrink 2>&1 | tee /tmp/build_fallback.log
-            EXIT2=${PIPESTATUS[0]}
-            if [ $EXIT2 -ne 0 ]; then
-              cat /tmp/build.log
-              exit $EXIT
-            fi
+            echo "BUILD_FAILED=true" >> $GITHUB_ENV
+            # Ambil 50 baris error terakhir
+            ERROR_LOG=$(tail -50 /tmp/build.log)
+            echo "BUILD_ERROR_LOG<<ENDOFLOG" >> $GITHUB_ENV
+            echo "$ERROR_LOG" >> $GITHUB_ENV
+            echo "ENDOFLOG" >> $GITHUB_ENV
+            exit $EXIT
           fi
+          
+          echo "✅ Build success!"
 
       - name: Find APK
         if: success()
         run: |
           APK=$(find ${{ env.PROJECT_DIR }}/build/app/outputs/ -name "*.apk" | head -1)
           if [ -z "$APK" ]; then
-            echo "APK not found!"
+            echo "❌ APK not found after build"
             exit 1
           fi
           SAFE=$(echo "${{ env.APP_NAME }}" | tr ' ' '_' | tr -cd '[:alnum:]_-')
@@ -218,36 +168,45 @@ jobs:
           cp "$APK" "$OUT"
           echo "APK_PATH=$OUT" >> $GITHUB_ENV
           echo "APK_SIZE=$(du -sh $OUT | cut -f1)" >> $GITHUB_ENV
+          echo "✅ APK: $OUT"
 
       - name: Upload APK as Artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: APK-${{ env.APP_NAME }}-${{ env.APP_VERSION }}
+          name: APK-${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ github.event.inputs.build_mode }}
           path: ${{ env.APK_PATH }}
           retention-days: 3
 
       - name: Send APK to Telegram
         if: success() && github.event.inputs.bot_token != '' && github.event.inputs.chat_id != ''
         run: |
-          JAVA_VER="${{ github.event.inputs.java_version }}"
-          JAVA_VER="${JAVA_VER:-17}"
-          CAPTION="Build Sukses! App=${{ env.APP_NAME }} Ver=${{ env.APP_VERSION }} Mode=${{ github.event.inputs.build_mode }} Flutter=${{ env.FLUTTER_VER }} Java=${JAVA_VER} Size=${{ env.APK_SIZE }}"
+          CAPTION="✅ *Build Selesai!*
+
+📦 App: \`${{ env.APP_NAME }}\`
+🔖 Version: \`${{ env.APP_VERSION }}\`
+⚙️ Mode: \`${{ github.event.inputs.build_mode }}\`
+🐦 Flutter: \`${{ env.FLUTTER_VER }}\`
+☕ Java: \`${{ github.event.inputs.java_version || '17' }}\`
+📏 Size: \`${{ env.APK_SIZE }}\`
+⏱️ \`$(date '+%d/%m/%Y %H:%M')\`"
 
           curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendDocument" \
             -F "chat_id=${{ github.event.inputs.chat_id }}" \
             -F "document=@${{ env.APK_PATH }};filename=$(basename ${{ env.APK_PATH }})" \
-            -F "caption=$CAPTION"
+            -F "caption=$CAPTION" \
+            -F "parse_mode=Markdown"
 
-      - name: Collect Error Log
+      - name: Collect Full Error Log
         if: failure()
         run: |
           echo "=== BUILD LOG ===" > /tmp/full_error.txt
-          cat /tmp/build.log >> /tmp/full_error.txt 2>/dev/null || true
+          cat /tmp/build.log >> /tmp/full_error.txt 2>/dev/null || echo "No build log" >> /tmp/full_error.txt
           echo "=== PUB GET LOG ===" >> /tmp/full_error.txt
-          cat /tmp/pubget.log >> /tmp/full_error.txt 2>/dev/null || true
+          cat /tmp/pubget.log >> /tmp/full_error.txt 2>/dev/null || echo "No pub get log" >> /tmp/full_error.txt
+          echo "ERROR_FILE_READY=true" >> $GITHUB_ENV
 
-      - name: Upload Error Log
+      - name: Upload Error Log as Artifact
         if: failure()
         uses: actions/upload-artifact@v4
         with:
@@ -258,25 +217,42 @@ jobs:
       - name: Send Error to Telegram
         if: failure() && github.event.inputs.bot_token != '' && github.event.inputs.chat_id != ''
         run: |
-          ERROR_LOG=""
+          # Ambil 30 baris terakhir dari build log
+          ERROR_SNIPPET=""
           if [ -f /tmp/build.log ]; then
-            ERROR_LOG=$(tail -40 /tmp/build.log | head -c 3500)
-          fi
-          if [ -z "$ERROR_LOG" ] && [ -f /tmp/pubget.log ]; then
-            ERROR_LOG=$(tail -20 /tmp/pubget.log | head -c 3500)
-          fi
-          if [ -z "$ERROR_LOG" ]; then
-            ERROR_LOG="No log. Check: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            ERROR_SNIPPET=$(tail -30 /tmp/build.log | head -c 3500)
           fi
 
-          MSG=$(printf "BUILD FAILED\n\nApp: ${{ env.APP_NAME }}\nMode: ${{ github.event.inputs.build_mode }}\nFlutter: ${{ env.FLUTTER_VER }}\n\n%s\n\nLog: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" "$ERROR_LOG")
+          if [ -z "$ERROR_SNIPPET" ] && [ -f /tmp/pubget.log ]; then
+            ERROR_SNIPPET=$(tail -20 /tmp/pubget.log | head -c 3500)
+          fi
+
+          if [ -z "$ERROR_SNIPPET" ]; then
+            ERROR_SNIPPET="Tidak ada log tersedia. Cek manual di Actions."
+          fi
+
+          MSG="❌ *BUILD FAILED*
+
+📦 App: \`${{ env.APP_NAME }}\`
+⚙️ Mode: \`${{ github.event.inputs.build_mode }}\`
+🐦 Flutter: \`${{ env.FLUTTER_VER }}\`
+
+📋 *Error Log:*
+\`\`\`
+${ERROR_SNIPPET}
+\`\`\`
+
+🔗 Full log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
           curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendMessage" \
             -d "chat_id=${{ github.event.inputs.chat_id }}" \
-            --data-urlencode "text=$MSG"
+            -d "text=$MSG" \
+            -d "parse_mode=Markdown"
 
+          # Kirim file log kalau ada
           if [ -f /tmp/full_error.txt ]; then
             curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendDocument" \
               -F "chat_id=${{ github.event.inputs.chat_id }}" \
               -F "document=@/tmp/full_error.txt;filename=error_log.txt" \
-              -F "caption=Full error log - ${{ env.APP_NAME }}"
+              -F "caption=📋 Full error log build ${{ env.APP_NAME }}"
           fi
