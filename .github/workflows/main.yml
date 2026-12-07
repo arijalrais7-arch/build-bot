@@ -54,34 +54,64 @@ jobs:
           INPUT_VER="${{ github.event.inputs.flutter_version }}"
           if [ -n "$INPUT_VER" ]; then
             FLUTTER_VER="$INPUT_VER"
+            FLUTTER_CHANNEL="stable"
           elif [ -f "${{ env.DIR }}/.flutter-version" ]; then
             FLUTTER_VER=$(cat "${{ env.DIR }}/.flutter-version" | tr -d '[:space:]')
+            FLUTTER_CHANNEL="stable"
           else
-            # Cek dari pubspec environment dart sdk constraint
-            DART_SDK=$(grep -A3 'environment:' "${{ env.DIR }}/pubspec.yaml" | grep 'sdk:' | grep -oP '\d+\.\d+\.\d+' | tail -1)
-            if [ -n "$DART_SDK" ]; then
-              MAJOR=$(echo $DART_SDK | cut -d. -f1)
-              MINOR=$(echo $DART_SDK | cut -d. -f2)
-              # Map Dart SDK ke Flutter version
-              if [ "$MAJOR" -ge 3 ] && [ "$MINOR" -ge 8 ]; then
+            # Baca dart sdk constraint min version dari pubspec
+            DART_MIN=$(grep -A5 'environment:' "${{ env.DIR }}/pubspec.yaml" | grep 'sdk:' | grep -oP '>=\s*\K[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+            echo "Dart SDK min required: $DART_MIN"
+            if [ -z "$DART_MIN" ]; then
+              FLUTTER_VER="3.27.4"
+              FLUTTER_CHANNEL="stable"
+            else
+              MAJOR=$(echo $DART_MIN | cut -d. -f1)
+              MINOR=$(echo $DART_MIN | cut -d. -f2)
+              PATCH=$(echo $DART_MIN | cut -d. -f3)
+              # Dart 3.8.1+ = Flutter 3.29+ beta/main channel
+              if [ "$MAJOR" -ge 3 ] && [ "$MINOR" -ge 8 ] && [ "$PATCH" -ge 1 ]; then
+                FLUTTER_VER="3.32.2"
+                FLUTTER_CHANNEL="beta"
+              elif [ "$MAJOR" -ge 3 ] && [ "$MINOR" -ge 8 ]; then
                 FLUTTER_VER="3.32.0"
+                FLUTTER_CHANNEL="stable"
               elif [ "$MAJOR" -ge 3 ] && [ "$MINOR" -ge 6 ]; then
                 FLUTTER_VER="3.27.4"
+                FLUTTER_CHANNEL="stable"
               elif [ "$MAJOR" -ge 3 ] && [ "$MINOR" -ge 4 ]; then
                 FLUTTER_VER="3.24.5"
+                FLUTTER_CHANNEL="stable"
               elif [ "$MAJOR" -ge 3 ] && [ "$MINOR" -ge 3 ]; then
                 FLUTTER_VER="3.22.3"
+                FLUTTER_CHANNEL="stable"
               else
                 FLUTTER_VER="3.19.6"
+                FLUTTER_CHANNEL="stable"
               fi
-            else
-              FLUTTER_VER="3.27.4"
             fi
           fi
           echo "FLUTTER_VER=$FLUTTER_VER" >> $GITHUB_ENV
-          echo "Using Flutter: $FLUTTER_VER"
+          echo "FLUTTER_CHANNEL=$FLUTTER_CHANNEL" >> $GITHUB_ENV
+          echo "Using Flutter: $FLUTTER_VER ($FLUTTER_CHANNEL)"
+
+      - name: Install Flutter manually if beta needed
+        run: |
+          CHANNEL="${{ env.FLUTTER_CHANNEL }}"
+          VER="${{ env.FLUTTER_VER }}"
+          if [ "$CHANNEL" = "beta" ]; then
+            echo "Installing Flutter $VER from beta..."
+            git clone https://github.com/flutter/flutter.git -b beta --depth 1 /home/runner/flutter_sdk
+            echo "/home/runner/flutter_sdk/bin" >> $GITHUB_PATH
+            export PATH="/home/runner/flutter_sdk/bin:$PATH"
+            flutter --version
+            echo "FLUTTER_MANUAL=true" >> $GITHUB_ENV
+          else
+            echo "FLUTTER_MANUAL=false" >> $GITHUB_ENV
+          fi
 
       - uses: subosito/flutter-action@v2
+        if: env.FLUTTER_MANUAL == 'false'
         with:
           flutter-version: ${{ env.FLUTTER_VER }}
           channel: stable
@@ -139,7 +169,6 @@ jobs:
             echo "APK not found!"
             exit 1
           fi
-          echo "APK found: $APK"
           SAFE=$(echo "${{ env.APP_NAME }}" | tr ' ' '_' | tr -cd '[:alnum:]_-')
           OUT="/tmp/${SAFE}_v${{ env.APP_VER }}.apk"
           cp "$APK" "$OUT"
@@ -182,10 +211,10 @@ jobs:
           LOG=$(tail -50 /tmp/build.log 2>/dev/null | head -c 3500 || tail -30 /tmp/pub.log 2>/dev/null | head -c 3500 || echo "no log")
           curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendMessage" \
             -d "chat_id=${{ github.event.inputs.chat_id }}" \
-            -d "text=FAIL ${{ env.APP_NAME }} Flutter=${{ env.FLUTTER_VER }} ${LOG}"
+            -d "text=FAIL ${{ env.APP_NAME }} Flutter=${{ env.FLUTTER_VER }} channel=${{ env.FLUTTER_CHANNEL }} ${LOG}"
           if [ -f /tmp/full_error.txt ]; then
             curl -s -X POST "https://api.telegram.org/bot${{ github.event.inputs.bot_token }}/sendDocument" \
               -F "chat_id=${{ github.event.inputs.chat_id }}" \
               -F "document=@/tmp/full_error.txt;filename=error_log.txt" \
-              -F "caption=Full error log - ${{ env.APP_NAME }}"
+              -F "caption=Full error log ${{ env.APP_NAME }}"
           fi
