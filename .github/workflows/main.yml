@@ -121,68 +121,42 @@ jobs:
 
       - name: patch android
         run: |
-          # Fix DartBackgroundExecutor - replace file dengan versi yang bersih
-          DART_BG=$(find $HOME/.pub-cache -name "DartBackgroundExecutor.java" 2>/dev/null)
-          for PATCH_FILE in $DART_BG; do
-            echo "Patching: $PATCH_FILE"
-            cat > "$PATCH_FILE" << 'JAVAEOF'
-          package me.carda.awesome_notifications;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.os.Handler;
-          import android.os.Looper;
-          import android.util.Log;
-          import io.flutter.embedding.engine.FlutterEngine;
-          import io.flutter.embedding.engine.dart.DartExecutor;
-          import io.flutter.embedding.engine.loader.FlutterLoader;
-          import io.flutter.plugin.common.MethodChannel;
-          import io.flutter.view.FlutterCallbackInformation;
-          import java.util.concurrent.atomic.AtomicBoolean;
-          public class DartBackgroundExecutor {
-              private static final String TAG = "DartBgExecutor";
-              private FlutterEngine backgroundFlutterEngine;
-              private final AtomicBoolean isRunning = new AtomicBoolean(false);
-              private MethodChannel backgroundChannel;
-              public boolean isRunning() { return isRunning.get(); }
-              public void runBackgroundThread(final long callbackHandle) {
-                  if (isRunning.getAndSet(true)) return;
-                  Handler handler = new Handler(Looper.getMainLooper());
-                  Runnable dartBgRunnable = new Runnable() {
-                      @Override
-                      public void run() {
-                          Context applicationContext = AwesomeNotificationsPlugin.appContext;
-                          FlutterLoader flutterLoader = new FlutterLoader();
-                          flutterLoader.startInitialization(applicationContext);
-                          flutterLoader.ensureInitializationCompleteAsync(applicationContext, null, handler, () -> {
-                              Log.i(TAG, "Creating background FlutterEngine instance.");
-                              backgroundFlutterEngine = new FlutterEngine(applicationContext);
-                              FlutterCallbackInformation flutterCallback = FlutterCallbackInformation.lookupCallbackInformation(callbackHandle);
-                              if (flutterCallback == null) {
-                                  Log.e(TAG, "Fatal: failed to find callback");
-                                  return;
-                              }
-                              DartExecutor executor = backgroundFlutterEngine.getDartExecutor();
-                              backgroundChannel = new MethodChannel(executor, "awesome_notifications_core/background");
-                              backgroundChannel.setMethodCallHandler(this);
-                              DartExecutor.DartCallback dartCallback = new DartExecutor.DartCallback(applicationContext.getAssets(), flutterLoader.findAppBundlePath(), flutterCallback);
-                              executor.executeDartCallback(dartCallback);
-                          });
-                      }
-                  };
-                  handler.post(dartBgRunnable);
-              }
-              public void closeBackgroundIsolate() {
-                  if (backgroundFlutterEngine != null) {
-                      backgroundFlutterEngine = null;
-                  }
-                  isRunning.set(false);
-              }
-              public void onMethodCall(io.flutter.plugin.common.MethodCall call, io.flutter.plugin.common.MethodChannel.Result result) {
-                  result.success(true);
-              }
-          }
-          JAVAEOF
-            echo "Patched: $PATCH_FILE"
+          # Fix DartBackgroundExecutor - ambil source asli dari package version yang terdeteksi
+          DART_BG_FILES=$(find $HOME/.pub-cache -path "*awesome_notifications*/DartBackgroundExecutor.java" 2>/dev/null)
+          for PATCH_FILE in $DART_BG_FILES; do
+            echo "Found broken file: $PATCH_FILE"
+            # Deteksi versi package dari path
+            PKG_VER=$(echo "$PATCH_FILE" | grep -oP 'awesome_notifications-\K[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+            echo "Package version: $PKG_VER"
+            if [ -n "$PKG_VER" ]; then
+              RAW_URL="https://raw.githubusercontent.com/rafaelsetragni/awesome_notifications/$PKG_VER/android/src/main/java/me/carda/awesome_notifications/DartBackgroundExecutor.java"
+              curl -sL "$RAW_URL" -o /tmp/dart_bg_original.java
+              if [ -s /tmp/dart_bg_original.java ] && ! grep -q "404: Not Found" /tmp/dart_bg_original.java; then
+                cp /tmp/dart_bg_original.java "$PATCH_FILE"
+                echo "Replaced with original source from GitHub tag $PKG_VER"
+              else
+                echo "Could not fetch original, trying master branch fallback"
+                curl -sL "https://raw.githubusercontent.com/rafaelsetragni/awesome_notifications/master/android/src/main/java/me/carda/awesome_notifications/DartBackgroundExecutor.java" -o /tmp/dart_bg_original.java
+                if [ -s /tmp/dart_bg_original.java ] && ! grep -q "404: Not Found" /tmp/dart_bg_original.java; then
+                  cp /tmp/dart_bg_original.java "$PATCH_FILE"
+                  echo "Replaced with master branch source"
+                fi
+              fi
+            fi
+
+            # Fix file terkait lainnya di package yang sama agar signature cocok
+            PKG_DIR=$(dirname "$(dirname "$PATCH_FILE")")
+            for RELATED in AwesomeNotificationsFlutterExtension.java AwesomeNotificationsPlugin.java BackgroundExecutor.java; do
+              REL_FILE=$(find "$PKG_DIR" -name "$RELATED" 2>/dev/null | head -1)
+              if [ -n "$REL_FILE" ] && [ -n "$PKG_VER" ]; then
+                REL_URL="https://raw.githubusercontent.com/rafaelsetragni/awesome_notifications/$PKG_VER/android/src/main/java/me/carda/awesome_notifications/$RELATED"
+                curl -sL "$REL_URL" -o /tmp/rel_original.java
+                if [ -s /tmp/rel_original.java ] && ! grep -q "404: Not Found" /tmp/rel_original.java; then
+                  cp /tmp/rel_original.java "$REL_FILE"
+                  echo "Also replaced: $RELATED"
+                fi
+              fi
+            done
           done
           # Fix AndroidManifest exported
           find "${{ env.DIR }}" -name "AndroidManifest.xml" | while read f; do
