@@ -121,10 +121,70 @@ jobs:
 
       - name: patch android
         run: |
-          P=$(find $HOME/.pub-cache -name "DartBackgroundExecutor.java" 2>/dev/null | head -1)
-          if [ -n "$P" ] && grep -q "PluginRegistrantCallback" "$P"; then
-            sed -i '/PluginRegistrantCallback/d' "$P"
-          fi
+          # Fix DartBackgroundExecutor - replace file dengan versi yang bersih
+          DART_BG=$(find $HOME/.pub-cache -name "DartBackgroundExecutor.java" 2>/dev/null)
+          for PATCH_FILE in $DART_BG; do
+            echo "Patching: $PATCH_FILE"
+            cat > "$PATCH_FILE" << 'JAVAEOF'
+          package me.carda.awesome_notifications;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.util.Log;
+          import io.flutter.embedding.engine.FlutterEngine;
+          import io.flutter.embedding.engine.dart.DartExecutor;
+          import io.flutter.embedding.engine.loader.FlutterLoader;
+          import io.flutter.plugin.common.MethodChannel;
+          import io.flutter.view.FlutterCallbackInformation;
+          import java.util.concurrent.atomic.AtomicBoolean;
+          public class DartBackgroundExecutor {
+              private static final String TAG = "DartBgExecutor";
+              private FlutterEngine backgroundFlutterEngine;
+              private final AtomicBoolean isRunning = new AtomicBoolean(false);
+              private MethodChannel backgroundChannel;
+              public boolean isRunning() { return isRunning.get(); }
+              public void runBackgroundThread(final long callbackHandle) {
+                  if (isRunning.getAndSet(true)) return;
+                  Handler handler = new Handler(Looper.getMainLooper());
+                  Runnable dartBgRunnable = new Runnable() {
+                      @Override
+                      public void run() {
+                          Context applicationContext = AwesomeNotificationsPlugin.appContext;
+                          FlutterLoader flutterLoader = new FlutterLoader();
+                          flutterLoader.startInitialization(applicationContext);
+                          flutterLoader.ensureInitializationCompleteAsync(applicationContext, null, handler, () -> {
+                              Log.i(TAG, "Creating background FlutterEngine instance.");
+                              backgroundFlutterEngine = new FlutterEngine(applicationContext);
+                              FlutterCallbackInformation flutterCallback = FlutterCallbackInformation.lookupCallbackInformation(callbackHandle);
+                              if (flutterCallback == null) {
+                                  Log.e(TAG, "Fatal: failed to find callback");
+                                  return;
+                              }
+                              DartExecutor executor = backgroundFlutterEngine.getDartExecutor();
+                              backgroundChannel = new MethodChannel(executor, "awesome_notifications_core/background");
+                              backgroundChannel.setMethodCallHandler(this);
+                              DartExecutor.DartCallback dartCallback = new DartExecutor.DartCallback(applicationContext.getAssets(), flutterLoader.findAppBundlePath(), flutterCallback);
+                              executor.executeDartCallback(dartCallback);
+                          });
+                      }
+                  };
+                  handler.post(dartBgRunnable);
+              }
+              public void closeBackgroundIsolate() {
+                  if (backgroundFlutterEngine != null) {
+                      backgroundFlutterEngine = null;
+                  }
+                  isRunning.set(false);
+              }
+              public void onMethodCall(io.flutter.plugin.common.MethodCall call, io.flutter.plugin.common.MethodChannel.Result result) {
+                  result.success(true);
+              }
+          }
+          JAVAEOF
+            echo "Patched: $PATCH_FILE"
+          done
+          # Fix AndroidManifest exported
           find "${{ env.DIR }}" -name "AndroidManifest.xml" | while read f; do
             python3 -c "
           import re
