@@ -49,95 +49,51 @@ jobs:
           echo "APP_VER=$(grep '^version:' $DIR/pubspec.yaml | awk '{print $2}' | cut -d+ -f1)" >> $GITHUB_ENV
           echo "Project at: $DIR"
 
-      - name: Detect Flutter version
-        run: |
-          INPUT_VER="${{ github.event.inputs.flutter_version }}"
-          if [ -n "$INPUT_VER" ]; then
-            FLUTTER_VER="$INPUT_VER"
-            FLUTTER_CHANNEL="stable"
-          elif [ -f "${{ env.DIR }}/.flutter-version" ]; then
-            FLUTTER_VER=$(cat "${{ env.DIR }}/.flutter-version" | tr -d '[:space:]')
-            FLUTTER_CHANNEL="stable"
-          else
-            DART_MIN=$(grep -A5 'environment:' "${{ env.DIR }}/pubspec.yaml" | grep 'sdk:' | grep -oP '>=\s*\K[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-            echo "Dart SDK min required: $DART_MIN"
-            if [ -z "$DART_MIN" ]; then
-              FLUTTER_VER="3.27.4"
-              FLUTTER_CHANNEL="stable"
-            else
-              MINOR=$(echo $DART_MIN | cut -d. -f2)
-              PATCH=$(echo $DART_MIN | cut -d. -f3)
-              if [ "$MINOR" -ge 8 ] && [ "$PATCH" -ge 1 ]; then
-                FLUTTER_VER="main"
-                FLUTTER_CHANNEL="main"
-              elif [ "$MINOR" -ge 8 ]; then
-                FLUTTER_VER="3.32.0"
-                FLUTTER_CHANNEL="stable"
-              elif [ "$MINOR" -ge 6 ]; then
-                FLUTTER_VER="3.27.4"
-                FLUTTER_CHANNEL="stable"
-              elif [ "$MINOR" -ge 4 ]; then
-                FLUTTER_VER="3.24.5"
-                FLUTTER_CHANNEL="stable"
-              elif [ "$MINOR" -ge 3 ]; then
-                FLUTTER_VER="3.22.3"
-                FLUTTER_CHANNEL="stable"
-              else
-                FLUTTER_VER="3.19.6"
-                FLUTTER_CHANNEL="stable"
-              fi
-            fi
-          fi
-          echo "FLUTTER_VER=$FLUTTER_VER" >> $GITHUB_ENV
-          echo "FLUTTER_CHANNEL=$FLUTTER_CHANNEL" >> $GITHUB_ENV
-          echo "Using Flutter: $FLUTTER_VER ($FLUTTER_CHANNEL)"
+          # Detect dart sdk min version
+          DART_MIN=$(grep -A5 'environment:' "$DIR/pubspec.yaml" | grep 'sdk:' | grep -oP '>=\s*\K[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+          echo "DART_MIN=${DART_MIN:-3.0.0}" >> $GITHUB_ENV
+          echo "Dart SDK min: $DART_MIN"
 
       - name: Install Flutter
         run: |
-          CHANNEL="${{ env.FLUTTER_CHANNEL }}"
-          VER="${{ env.FLUTTER_VER }}"
+          DART_MIN="${{ env.DART_MIN }}"
+          INPUT_VER="${{ github.event.inputs.flutter_version }}"
+          MINOR=$(echo $DART_MIN | cut -d. -f2)
+          PATCH=$(echo $DART_MIN | cut -d. -f3)
 
-          if [ "$CHANNEL" = "main" ] || [ "$VER" = "main" ]; then
-            echo "Installing Flutter from main channel..."
-            git clone https://github.com/flutter/flutter.git \
-              --branch master --depth 1 \
-              /home/runner/flutter_sdk
-            export PATH="/home/runner/flutter_sdk/bin:$PATH"
-            echo "/home/runner/flutter_sdk/bin" >> $GITHUB_PATH
-            flutter config --no-analytics
-            flutter precache --android
-            flutter --version
+          # Tentukan branch/version
+          if [ -n "$INPUT_VER" ]; then
+            BRANCH="$INPUT_VER"
+          elif [ "$MINOR" -ge 8 ] && [ "${PATCH:-0}" -ge 1 ]; then
+            BRANCH="master"
+          elif [ "$MINOR" -ge 8 ]; then
+            BRANCH="3.32.4"
+          elif [ "$MINOR" -ge 6 ]; then
+            BRANCH="3.27.4"
+          elif [ "$MINOR" -ge 4 ]; then
+            BRANCH="3.24.5"
+          elif [ "$MINOR" -ge 3 ]; then
+            BRANCH="3.22.3"
           else
-            # Download specific stable version
-            FLUTTER_URL="https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${VER}-stable.tar.xz"
-            echo "Downloading Flutter $VER..."
-            curl -L "$FLUTTER_URL" -o /tmp/flutter.tar.xz 2>&1 | tail -3 || true
-
-            if [ -f /tmp/flutter.tar.xz ] && [ -s /tmp/flutter.tar.xz ]; then
-              tar -xf /tmp/flutter.tar.xz -C /home/runner/ 2>/dev/null || true
-              if [ -d /home/runner/flutter ]; then
-                echo "/home/runner/flutter/bin" >> $GITHUB_PATH
-                export PATH="/home/runner/flutter/bin:$PATH"
-                flutter config --no-analytics
-                flutter --version
-                echo "Flutter installed via download"
-                exit 0
-              fi
-            fi
-
-            # Fallback: pakai subosito/flutter-action style install
-            echo "Using git clone for stable $VER..."
-            git clone https://github.com/flutter/flutter.git \
-              --branch $VER --depth 1 \
-              /home/runner/flutter_sdk_stable 2>/dev/null || \
-            git clone https://github.com/flutter/flutter.git \
-              --branch stable --depth 1 \
-              /home/runner/flutter_sdk_stable
-            echo "/home/runner/flutter_sdk_stable/bin" >> $GITHUB_PATH
-            export PATH="/home/runner/flutter_sdk_stable/bin:$PATH"
-            flutter config --no-analytics
-            flutter --version
+            BRANCH="3.19.6"
           fi
+
+          echo "Installing Flutter branch/version: $BRANCH"
+          echo "FLUTTER_VER=$BRANCH" >> $GITHUB_ENV
+
+          FLUTTER_DIR="/home/runner/flutter"
+          git clone https://github.com/flutter/flutter.git \
+            --branch "$BRANCH" --depth 1 \
+            "$FLUTTER_DIR"
+
+          # Set PATH - prepend biar override semua flutter lain
+          echo "$FLUTTER_DIR/bin" >> $GITHUB_PATH
+          export PATH="$FLUTTER_DIR/bin:$PATH"
+
+          flutter config --no-analytics --no-cli-animations
+          flutter precache --android --no-ios --no-web
+          dart --version
+          flutter --version
 
       - name: SDK setup
         run: |
@@ -152,6 +108,7 @@ jobs:
           flutter pub get 2>&1 | tee /tmp/pub.log
           if [ ${PIPESTATUS[0]} -ne 0 ]; then
             echo "pub get failed!"
+            cat /tmp/pub.log
             exit 1
           fi
 
@@ -214,7 +171,7 @@ jobs:
         run: |
           echo "=== BUILD LOG ===" > /tmp/full_error.txt
           cat /tmp/build.log >> /tmp/full_error.txt 2>/dev/null || true
-          echo "=== PUB GET LOG ===" >> /tmp/full_error.txt
+          echo "=== PUB LOG ===" >> /tmp/full_error.txt
           cat /tmp/pub.log >> /tmp/full_error.txt 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
