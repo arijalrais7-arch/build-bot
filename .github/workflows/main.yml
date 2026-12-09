@@ -206,7 +206,13 @@ jobs:
 
           DIR = os.environ.get("DIR", "")
 
+          # Scan project sendiri + semua package di pub-cache yang pakai referensi flutter.xxxSdkVersion
+          home = os.path.expanduser("~")
           gradle_files = glob.glob(os.path.join(DIR, "android", "**", "build.gradle*"), recursive=True)
+          gradle_files += glob.glob(os.path.join(home, ".pub-cache", "**", "android", "build.gradle*"), recursive=True)
+          gradle_files += glob.glob(os.path.join(home, ".pub-cache", "**", "build.gradle*"), recursive=True)
+          gradle_files = list(set(gradle_files))
+          print(f"Scanning {len(gradle_files)} gradle files (project + pub-cache)")
           for f in gradle_files:
               try:
                   c = open(f, encoding="utf-8", errors="ignore").read()
