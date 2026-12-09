@@ -39,15 +39,51 @@ jobs:
 
       - name: Get project
         run: |
-          curl -L "${{ github.event.inputs.zip_url }}" -o project.zip
-          unzip -q project.zip -d extracted/
-          PUBSPEC=$(find extracted/ -name "pubspec.yaml" | head -1)
-          if [ -z "$PUBSPEC" ]; then echo "no pubspec"; exit 1; fi
+          set +e
+          echo "Downloading ZIP..."
+          curl -L --retry 3 --retry-delay 2 -f "${{ github.event.inputs.zip_url }}" -o project.zip
+          CURL_EXIT=$?
+          if [ $CURL_EXIT -ne 0 ] || [ ! -s project.zip ]; then
+            echo "Download failed or empty file! Exit code: $CURL_EXIT"
+            exit 1
+          fi
+          echo "Downloaded: $(du -sh project.zip | cut -f1)"
+
+          echo "Extracting ZIP..."
+          mkdir -p extracted
+          unzip -o -q project.zip -d extracted/ 2>&1 | tee /tmp/unzip.log
+          UNZIP_EXIT=$?
+
+          # unzip exit code 1-2 = warnings only, masih berhasil extract. 3+ = fatal
+          if [ $UNZIP_EXIT -ge 3 ]; then
+            echo "Unzip fatal error (code $UNZIP_EXIT), trying python fallback..."
+            python3 -c "
+          import zipfile
+          with zipfile.ZipFile('project.zip', 'r') as z:
+              z.extractall('extracted')
+          print('Extracted via Python zipfile')
+          "
+          elif [ $UNZIP_EXIT -eq 0 ]; then
+            echo "Unzip success, no warnings"
+          else
+            echo "Unzip completed with warnings (code $UNZIP_EXIT), continuing anyway"
+          fi
+          set -e
+
+          PUBSPEC=$(find extracted/ -name "pubspec.yaml" 2>/dev/null | head -1)
+          if [ -z "$PUBSPEC" ]; then
+            echo "pubspec.yaml not found! Listing extracted contents:"
+            find extracted/ -maxdepth 3 2>/dev/null
+            exit 1
+          fi
           DIR=$(realpath "$(dirname "$PUBSPEC")")
           echo "DIR=$DIR" >> $GITHUB_ENV
-          echo "APP_NAME=$(grep '^name:' $DIR/pubspec.yaml | awk '{print $2}')" >> $GITHUB_ENV
-          echo "APP_VER=$(grep '^version:' $DIR/pubspec.yaml | awk '{print $2}' | cut -d+ -f1)" >> $GITHUB_ENV
-          echo "Project at: $DIR"
+          APP_NAME=$(grep '^name:' "$DIR/pubspec.yaml" | awk '{print $2}')
+          APP_VER=$(grep '^version:' "$DIR/pubspec.yaml" | awk '{print $2}' | cut -d+ -f1)
+          echo "APP_NAME=${APP_NAME:-app}" >> $GITHUB_ENV
+          echo "APP_VER=${APP_VER:-1.0.0}" >> $GITHUB_ENV
+          echo "Project found at: $DIR"
+          echo "App name: $APP_NAME, version: $APP_VER"
 
       - name: Patch pubspec
         run: |
@@ -92,13 +128,16 @@ jobs:
         run: |
           VER="${{ env.FLUTTER_VER }}"
           FLUTTER_DIR="/home/runner/flutter"
-          git clone https://github.com/flutter/flutter.git \
-            --branch "$VER" --depth 1 \
-            "$FLUTTER_DIR"
+          echo "Cloning Flutter branch/tag: $VER"
+          if ! git clone https://github.com/flutter/flutter.git --branch "$VER" --depth 1 "$FLUTTER_DIR" 2>&1; then
+            echo "Clone with tag $VER failed, falling back to stable channel"
+            rm -rf "$FLUTTER_DIR"
+            git clone https://github.com/flutter/flutter.git --branch stable --depth 1 "$FLUTTER_DIR"
+          fi
           echo "$FLUTTER_DIR/bin" >> $GITHUB_PATH
           export PATH="$FLUTTER_DIR/bin:$PATH"
           flutter config --no-analytics --no-cli-animations
-          flutter precache --android --no-ios --no-web
+          flutter precache --android --no-ios --no-web || true
           dart --version
           flutter --version
 
