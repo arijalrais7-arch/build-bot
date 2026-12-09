@@ -91,7 +91,7 @@ jobs:
             "build-tools;34.0.0" "platforms;android-34" \
             "build-tools;33.0.0" "platforms;android-33" > /dev/null 2>&1 || true
 
-      - name: Setup Flutter and resolve dependencies
+      - name: Build with auto version fallback
         run: |
           set +e
           DIR="${{ env.DIR }}"
@@ -100,147 +100,75 @@ jobs:
           if [ -n "$INPUT_VER" ]; then
             VERSIONS=("$INPUT_VER")
           else
-            VERSIONS=("3.19.6" "3.22.3" "3.24.5" "3.27.4" "3.32.4" "master")
+            VERSIONS=("master" "3.32.4" "3.27.4" "3.24.5" "3.22.3" "3.19.6")
           fi
 
           SUCCESS=false
           LAST_LOG=""
 
-          for VER in "${VERSIONS[@]}"; do
-            echo "=========================================="
-            echo "Trying Flutter version: $VER"
-            echo "=========================================="
-
-            FLUTTER_DIR="/home/runner/flutter_$VER"
-            rm -rf "$FLUTTER_DIR" 2>/dev/null
-
-            git clone --quiet https://github.com/flutter/flutter.git --branch "$VER" --depth 1 "$FLUTTER_DIR" 2>&1
-            CLONE_EXIT=$?
-            if [ $CLONE_EXIT -ne 0 ] || [ ! -d "$FLUTTER_DIR/bin" ]; then
-              echo "Failed to clone $VER (exit $CLONE_EXIT), skipping"
-              continue
-            fi
-
-            export PATH="$FLUTTER_DIR/bin:$PATH"
-
-            echo "Configuring flutter..."
-            flutter config --no-analytics --no-cli-animations 2>&1
-            echo "Precaching android..."
-            flutter precache --android --no-ios --no-web 2>&1
-
-            cd "$DIR"
-            rm -f pubspec.lock
-
-            echo "Running flutter pub get..."
-            flutter pub get > /tmp/pub_${VER//\//_}.log 2>&1
-            PUB_EXIT=$?
-
-            if [ $PUB_EXIT -eq 0 ]; then
-              echo "SUCCESS with Flutter $VER"
-              echo "FLUTTER_VER=$VER" >> $GITHUB_ENV
-              echo "FLUTTER_BIN_DIR=$FLUTTER_DIR/bin" >> $GITHUB_ENV
-              SUCCESS=true
-              cp /tmp/pub_${VER//\//_}.log /tmp/pub.log
-              break
-            else
-              echo "Failed with Flutter $VER (exit $PUB_EXIT)"
-              LAST_LOG=$(cat /tmp/pub_${VER//\//_}.log 2>/dev/null)
-              echo "$LAST_LOG" | tail -20
-            fi
-            cd /home/runner
-          done
-
-          if [ "$SUCCESS" = false ]; then
-            echo "All Flutter versions failed!"
-            echo "$LAST_LOG" > /tmp/pub.log
-            set -e
-            exit 1
-          fi
-          set -e
-
-      - name: patch android
-        run: |
-          DART_BG_FILES=$(find $HOME/.pub-cache -path "*awesome_notifications*/DartBackgroundExecutor.java" 2>/dev/null)
-          for PATCH_FILE in $DART_BG_FILES; do
-            echo "Found broken file: $PATCH_FILE"
-            PKG_VER=$(echo "$PATCH_FILE" | grep -oP 'awesome_notifications-\K[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-            echo "Package version: $PKG_VER"
-            if [ -n "$PKG_VER" ]; then
-              RAW_URL="https://raw.githubusercontent.com/rafaelsetragni/awesome_notifications/$PKG_VER/android/src/main/java/me/carda/awesome_notifications/DartBackgroundExecutor.java"
-              curl -sL "$RAW_URL" -o /tmp/dart_bg_original.java
-              if [ -s /tmp/dart_bg_original.java ] && ! grep -q "404: Not Found" /tmp/dart_bg_original.java; then
-                cp /tmp/dart_bg_original.java "$PATCH_FILE"
-                echo "Replaced with original source from GitHub tag $PKG_VER"
-              fi
-            fi
-
-            PKG_DIR=$(dirname "$(dirname "$PATCH_FILE")")
-            for RELATED in AwesomeNotificationsFlutterExtension.java AwesomeNotificationsPlugin.java BackgroundExecutor.java; do
-              REL_FILE=$(find "$PKG_DIR" -name "$RELATED" 2>/dev/null | head -1)
-              if [ -n "$REL_FILE" ] && [ -n "$PKG_VER" ]; then
-                REL_URL="https://raw.githubusercontent.com/rafaelsetragni/awesome_notifications/$PKG_VER/android/src/main/java/me/carda/awesome_notifications/$RELATED"
-                curl -sL "$REL_URL" -o /tmp/rel_original.java
-                if [ -s /tmp/rel_original.java ] && ! grep -q "404: Not Found" /tmp/rel_original.java; then
-                  cp /tmp/rel_original.java "$REL_FILE"
-                  echo "Also replaced: $RELATED"
+          patch_dart_bg() {
+            DART_BG_FILES=$(find $HOME/.pub-cache -path "*awesome_notifications*/DartBackgroundExecutor.java" 2>/dev/null)
+            for PATCH_FILE in $DART_BG_FILES; do
+              PKG_VER=$(echo "$PATCH_FILE" | grep -oP 'awesome_notifications-\K[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+              if [ -n "$PKG_VER" ]; then
+                RAW_URL="https://raw.githubusercontent.com/rafaelsetragni/awesome_notifications/$PKG_VER/android/src/main/java/me/carda/awesome_notifications/DartBackgroundExecutor.java"
+                curl -sL "$RAW_URL" -o /tmp/dart_bg_original.java
+                if [ -s /tmp/dart_bg_original.java ] && ! grep -q "404: Not Found" /tmp/dart_bg_original.java; then
+                  cp /tmp/dart_bg_original.java "$PATCH_FILE"
                 fi
               fi
+              PKG_DIR=$(dirname "$(dirname "$PATCH_FILE")")
+              for RELATED in AwesomeNotificationsFlutterExtension.java AwesomeNotificationsPlugin.java BackgroundExecutor.java; do
+                REL_FILE=$(find "$PKG_DIR" -name "$RELATED" 2>/dev/null | head -1)
+                if [ -n "$REL_FILE" ] && [ -n "$PKG_VER" ]; then
+                  REL_URL="https://raw.githubusercontent.com/rafaelsetragni/awesome_notifications/$PKG_VER/android/src/main/java/me/carda/awesome_notifications/$RELATED"
+                  curl -sL "$REL_URL" -o /tmp/rel_original.java
+                  if [ -s /tmp/rel_original.java ] && ! grep -q "404: Not Found" /tmp/rel_original.java; then
+                    cp /tmp/rel_original.java "$REL_FILE"
+                  fi
+                fi
+              done
             done
-          done
-          find "${{ env.DIR }}" -name "AndroidManifest.xml" | while read f; do
-            python3 -c "
+            find "$DIR" -name "AndroidManifest.xml" | while read f; do
+              python3 -c "
           import re
           c=open('$f').read()
           n=re.sub(r'(<activity\b(?![^>]*android:exported)[^>]*)(>|/>)',r'\1 android:exported=\"true\"\2',c)
           if n!=c:open('$f','w').write(n)
           " 2>/dev/null || true
-          done
+            done
+          }
 
-      - name: patch gradle compat
-        run: |
-          DIR="${{ env.DIR }}"
-          echo "Patching Gradle/AGP/Kotlin/minSdk for broad compatibility..."
-
-          python3 << 'PYEOF'
+          patch_gradle() {
+            python3 << 'PYEOF'
           import re, os, glob
-
           DIR = os.environ.get("DIR", "")
-
-          # Scan project sendiri + semua package di pub-cache yang pakai referensi flutter.xxxSdkVersion
           home = os.path.expanduser("~")
           gradle_files = glob.glob(os.path.join(DIR, "android", "**", "build.gradle*"), recursive=True)
           gradle_files += glob.glob(os.path.join(home, ".pub-cache", "**", "android", "build.gradle*"), recursive=True)
           gradle_files += glob.glob(os.path.join(home, ".pub-cache", "**", "build.gradle*"), recursive=True)
           gradle_files = list(set(gradle_files))
-          print(f"Scanning {len(gradle_files)} gradle files (project + pub-cache)")
           for f in gradle_files:
               try:
                   c = open(f, encoding="utf-8", errors="ignore").read()
               except Exception:
                   continue
               orig = c
-
               c = re.sub(r'minSdkVersion\s+flutter\.minSdkVersion', 'minSdkVersion 23', c)
               c = re.sub(r'minSdkVersion\s+(\d+)', lambda m: f'minSdkVersion {max(23, int(m.group(1)))}', c)
               c = re.sub(r'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = 23', c)
               c = re.sub(r'minSdk\s*=\s*(\d+)', lambda m: f'minSdk = {max(23, int(m.group(1)))}', c)
-
               c = re.sub(r'compileSdkVersion\s+flutter\.compileSdkVersion', 'compileSdkVersion 34', c)
               c = re.sub(r'compileSdkVersion\s+(\d+)', lambda m: f'compileSdkVersion {max(34, int(m.group(1)))}', c)
               c = re.sub(r'compileSdk\s*=\s*flutter\.compileSdkVersion', 'compileSdk = 34', c)
               c = re.sub(r'compileSdk\s*=\s*(\d+)', lambda m: f'compileSdk = {max(34, int(m.group(1)))}', c)
-
               c = re.sub(r'targetSdkVersion\s+flutter\.targetSdkVersion', 'targetSdkVersion 34', c)
               c = re.sub(r'targetSdkVersion\s+(\d+)', lambda m: f'targetSdkVersion {max(34, int(m.group(1)))}', c)
               c = re.sub(r'targetSdk\s*=\s*flutter\.targetSdkVersion', 'targetSdk = 34', c)
               c = re.sub(r'targetSdk\s*=\s*(\d+)', lambda m: f'targetSdk = {max(34, int(m.group(1)))}', c)
-
               if c != orig:
                   open(f, "w", encoding="utf-8").write(c)
-                  print(f"Patched SDK versions: {f}")
-
-          agp_files = glob.glob(os.path.join(DIR, "android", "*.gradle*")) + \
-                      glob.glob(os.path.join(DIR, "android", "build.gradle*"))
+          agp_files = glob.glob(os.path.join(DIR, "android", "*.gradle*")) + glob.glob(os.path.join(DIR, "android", "build.gradle*"))
           for f in agp_files:
               try:
                   c = open(f, encoding="utf-8", errors="ignore").read()
@@ -252,11 +180,7 @@ jobs:
               c = re.sub(r"(id 'com\.android\.application' version )'[\d.]+'", r"\1'8.5.2'", c)
               if c != orig:
                   open(f, "w", encoding="utf-8").write(c)
-                  print(f"Patched AGP version: {f}")
-
-          kotlin_files = glob.glob(os.path.join(DIR, "android", "*.gradle*")) + \
-                         glob.glob(os.path.join(DIR, "android", "build.gradle*")) + \
-                         glob.glob(os.path.join(DIR, "android", "settings.gradle*"))
+          kotlin_files = glob.glob(os.path.join(DIR, "android", "*.gradle*")) + glob.glob(os.path.join(DIR, "android", "build.gradle*")) + glob.glob(os.path.join(DIR, "android", "settings.gradle*"))
           for f in kotlin_files:
               try:
                   c = open(f, encoding="utf-8", errors="ignore").read()
@@ -268,28 +192,76 @@ jobs:
               c = re.sub(r"(kotlin\(\"android\"\)\s+version\s+)[\"'][\d.]+[\"']", r'\1"1.9.22"', c)
               if c != orig:
                   open(f, "w", encoding="utf-8").write(c)
-                  print(f"Patched Kotlin version: {f}")
           PYEOF
+            WRAPPER="$DIR/android/gradle/wrapper/gradle-wrapper.properties"
+            if [ -f "$WRAPPER" ]; then
+              sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-8.9-all.zip|' "$WRAPPER"
+            fi
+          }
 
-          WRAPPER="$DIR/android/gradle/wrapper/gradle-wrapper.properties"
-          if [ -f "$WRAPPER" ]; then
-            sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-8.9-all.zip|' "$WRAPPER"
-            echo "Gradle wrapper set to 8.9"
-            cat "$WRAPPER" | grep distributionUrl
-          fi
+          for VER in "${VERSIONS[@]}"; do
+            echo "=========================================="
+            echo "Trying Flutter version: $VER"
+            echo "=========================================="
 
-          echo "Gradle compat patch done."
+            FLUTTER_DIR="/home/runner/flutter_$VER"
+            rm -rf "$FLUTTER_DIR" 2>/dev/null
 
-      - name: build
-        run: |
-          export PATH="${{ env.FLUTTER_BIN_DIR }}:$PATH"
-          cd "${{ env.DIR }}"
-          flutter build apk --${{ github.event.inputs.build_mode }} --no-shrink 2>&1 | tee /tmp/build.log
-          if [ ${PIPESTATUS[0]} -ne 0 ]; then
-            echo "Build failed!"
+            git clone --quiet https://github.com/flutter/flutter.git --branch "$VER" --depth 1 "$FLUTTER_DIR" 2>&1
+            if [ $? -ne 0 ] || [ ! -d "$FLUTTER_DIR/bin" ]; then
+              echo "Failed to clone $VER, skipping"
+              continue
+            fi
+
+            export PATH="$FLUTTER_DIR/bin:$PATH"
+            flutter config --no-analytics --no-cli-animations 2>&1
+            flutter precache --android --no-ios --no-web 2>&1
+
+            cd "$DIR"
+            rm -f pubspec.lock
+
+            echo "Running flutter pub get..."
+            flutter pub get > /tmp/pub_${VER//\//_}.log 2>&1
+            if [ $? -ne 0 ]; then
+              echo "pub get failed with Flutter $VER"
+              LAST_LOG=$(cat /tmp/pub_${VER//\//_}.log 2>/dev/null)
+              echo "$LAST_LOG" | tail -20
+              cd /home/runner
+              continue
+            fi
+
+            echo "pub get OK, patching android & gradle..."
+            patch_dart_bg
+            patch_gradle
+
+            echo "Attempting build apk..."
+            flutter build apk --${{ github.event.inputs.build_mode }} --no-shrink > /tmp/build_${VER//\//_}.log 2>&1
+            BUILD_EXIT=$?
+
+            if [ $BUILD_EXIT -eq 0 ]; then
+              echo "BUILD SUCCESS with Flutter $VER"
+              echo "FLUTTER_VER=$VER" >> $GITHUB_ENV
+              echo "FLUTTER_BIN_DIR=$FLUTTER_DIR/bin" >> $GITHUB_ENV
+              SUCCESS=true
+              cp /tmp/build_${VER//\//_}.log /tmp/build.log
+              cp /tmp/pub_${VER//\//_}.log /tmp/pub.log
+              break
+            else
+              echo "Build failed with Flutter $VER"
+              LAST_LOG=$(cat /tmp/build_${VER//\//_}.log 2>/dev/null)
+              echo "$LAST_LOG" | tail -30
+              cp /tmp/build_${VER//\//_}.log /tmp/build.log
+              cp /tmp/pub_${VER//\//_}.log /tmp/pub.log
+            fi
+            cd /home/runner
+          done
+
+          if [ "$SUCCESS" = false ]; then
+            echo "All Flutter versions failed to build!"
+            set -e
             exit 1
           fi
-          echo "Build success!"
+          set -e
 
       - name: prep apk
         if: success()
