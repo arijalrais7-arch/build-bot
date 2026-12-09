@@ -93,6 +93,7 @@ jobs:
 
       - name: Setup Flutter and resolve dependencies
         run: |
+          set +e
           DIR="${{ env.DIR }}"
           INPUT_VER="${{ github.event.inputs.flutter_version }}"
 
@@ -111,19 +112,26 @@ jobs:
             echo "=========================================="
 
             FLUTTER_DIR="/home/runner/flutter_$VER"
-            rm -rf "$FLUTTER_DIR"
+            rm -rf "$FLUTTER_DIR" 2>/dev/null
 
-            if ! git clone --quiet https://github.com/flutter/flutter.git --branch "$VER" --depth 1 "$FLUTTER_DIR" 2>&1; then
-              echo "Failed to clone $VER, skipping"
+            git clone --quiet https://github.com/flutter/flutter.git --branch "$VER" --depth 1 "$FLUTTER_DIR" 2>&1
+            CLONE_EXIT=$?
+            if [ $CLONE_EXIT -ne 0 ] || [ ! -d "$FLUTTER_DIR/bin" ]; then
+              echo "Failed to clone $VER (exit $CLONE_EXIT), skipping"
               continue
             fi
 
             export PATH="$FLUTTER_DIR/bin:$PATH"
-            flutter config --no-analytics --no-cli-animations > /dev/null 2>&1
-            flutter precache --android --no-ios --no-web > /dev/null 2>&1 || true
+
+            echo "Configuring flutter..."
+            flutter config --no-analytics --no-cli-animations 2>&1
+            echo "Precaching android..."
+            flutter precache --android --no-ios --no-web 2>&1
 
             cd "$DIR"
             rm -f pubspec.lock
+
+            echo "Running flutter pub get..."
             flutter pub get > /tmp/pub_${VER//\//_}.log 2>&1
             PUB_EXIT=$?
 
@@ -135,9 +143,9 @@ jobs:
               cp /tmp/pub_${VER//\//_}.log /tmp/pub.log
               break
             else
-              echo "Failed with Flutter $VER"
-              LAST_LOG=$(cat /tmp/pub_${VER//\//_}.log)
-              echo "$LAST_LOG" | tail -15
+              echo "Failed with Flutter $VER (exit $PUB_EXIT)"
+              LAST_LOG=$(cat /tmp/pub_${VER//\//_}.log 2>/dev/null)
+              echo "$LAST_LOG" | tail -20
             fi
             cd /home/runner
           done
@@ -145,8 +153,10 @@ jobs:
           if [ "$SUCCESS" = false ]; then
             echo "All Flutter versions failed!"
             echo "$LAST_LOG" > /tmp/pub.log
+            set -e
             exit 1
           fi
+          set -e
 
       - name: patch android
         run: |
