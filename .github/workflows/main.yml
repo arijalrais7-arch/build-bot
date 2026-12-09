@@ -196,6 +196,84 @@ jobs:
           " 2>/dev/null || true
           done
 
+      - name: patch gradle compat
+        run: |
+          DIR="${{ env.DIR }}"
+          echo "Patching Gradle/AGP/Kotlin/minSdk for broad compatibility..."
+
+          python3 << 'PYEOF'
+          import re, os, glob
+
+          DIR = os.environ.get("DIR", "")
+
+          gradle_files = glob.glob(os.path.join(DIR, "android", "**", "build.gradle*"), recursive=True)
+          for f in gradle_files:
+              try:
+                  c = open(f, encoding="utf-8", errors="ignore").read()
+              except Exception:
+                  continue
+              orig = c
+
+              c = re.sub(r'minSdkVersion\s+flutter\.minSdkVersion', 'minSdkVersion 23', c)
+              c = re.sub(r'minSdkVersion\s+(\d+)', lambda m: f'minSdkVersion {max(23, int(m.group(1)))}', c)
+              c = re.sub(r'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = 23', c)
+              c = re.sub(r'minSdk\s*=\s*(\d+)', lambda m: f'minSdk = {max(23, int(m.group(1)))}', c)
+
+              c = re.sub(r'compileSdkVersion\s+flutter\.compileSdkVersion', 'compileSdkVersion 34', c)
+              c = re.sub(r'compileSdkVersion\s+(\d+)', lambda m: f'compileSdkVersion {max(34, int(m.group(1)))}', c)
+              c = re.sub(r'compileSdk\s*=\s*flutter\.compileSdkVersion', 'compileSdk = 34', c)
+              c = re.sub(r'compileSdk\s*=\s*(\d+)', lambda m: f'compileSdk = {max(34, int(m.group(1)))}', c)
+
+              c = re.sub(r'targetSdkVersion\s+flutter\.targetSdkVersion', 'targetSdkVersion 34', c)
+              c = re.sub(r'targetSdkVersion\s+(\d+)', lambda m: f'targetSdkVersion {max(34, int(m.group(1)))}', c)
+              c = re.sub(r'targetSdk\s*=\s*flutter\.targetSdkVersion', 'targetSdk = 34', c)
+              c = re.sub(r'targetSdk\s*=\s*(\d+)', lambda m: f'targetSdk = {max(34, int(m.group(1)))}', c)
+
+              if c != orig:
+                  open(f, "w", encoding="utf-8").write(c)
+                  print(f"Patched SDK versions: {f}")
+
+          agp_files = glob.glob(os.path.join(DIR, "android", "*.gradle*")) + \
+                      glob.glob(os.path.join(DIR, "android", "build.gradle*"))
+          for f in agp_files:
+              try:
+                  c = open(f, encoding="utf-8", errors="ignore").read()
+              except Exception:
+                  continue
+              orig = c
+              c = re.sub(r"com\.android\.tools\.build:gradle:[\d.]+", "com.android.tools.build:gradle:8.5.2", c)
+              c = re.sub(r'(id\("com\.android\.application"\)\s+version\s+)"[\d.]+"', r'\1"8.5.2"', c)
+              c = re.sub(r"(id 'com\.android\.application' version )'[\d.]+'", r"\1'8.5.2'", c)
+              if c != orig:
+                  open(f, "w", encoding="utf-8").write(c)
+                  print(f"Patched AGP version: {f}")
+
+          kotlin_files = glob.glob(os.path.join(DIR, "android", "*.gradle*")) + \
+                         glob.glob(os.path.join(DIR, "android", "build.gradle*")) + \
+                         glob.glob(os.path.join(DIR, "android", "settings.gradle*"))
+          for f in kotlin_files:
+              try:
+                  c = open(f, encoding="utf-8", errors="ignore").read()
+              except Exception:
+                  continue
+              orig = c
+              c = re.sub(r"ext\.kotlin_version\s*=\s*['\"][\d.]+['\"]", "ext.kotlin_version = '1.9.22'", c)
+              c = re.sub(r'(org\.jetbrains\.kotlin\.android["\'])\s+version\s+["\'][\d.]+["\']', r'\1 version "1.9.22"', c)
+              c = re.sub(r"(kotlin\(\"android\"\)\s+version\s+)[\"'][\d.]+[\"']", r'\1"1.9.22"', c)
+              if c != orig:
+                  open(f, "w", encoding="utf-8").write(c)
+                  print(f"Patched Kotlin version: {f}")
+          PYEOF
+
+          WRAPPER="$DIR/android/gradle/wrapper/gradle-wrapper.properties"
+          if [ -f "$WRAPPER" ]; then
+            sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-8.9-all.zip|' "$WRAPPER"
+            echo "Gradle wrapper set to 8.9"
+            cat "$WRAPPER" | grep distributionUrl
+          fi
+
+          echo "Gradle compat patch done."
+
       - name: build
         run: |
           export PATH="${{ env.FLUTTER_BIN_DIR }}:$PATH"
