@@ -77,8 +77,8 @@ jobs:
           fi
           DIR=$(realpath "$(dirname "$PUBSPEC")")
           echo "DIR=$DIR" >> $GITHUB_ENV
-          APP_NAME=$(grep '^name:' "$DIR/pubspec.yaml" | awk '{print $2}')
-          APP_VER=$(grep '^version:' "$DIR/pubspec.yaml" | awk '{print $2}' | cut -d+ -f1)
+          APP_NAME=$(grep '^name:' "$DIR/pubspec.yaml" | awk '{print $2}' | tr -d '\r\n' | tr -cd '[:alnum:]_.-')
+          APP_VER=$(grep '^version:' "$DIR/pubspec.yaml" | awk '{print $2}' | cut -d+ -f1 | tr -d '\r\n' | tr -cd '[:alnum:]_.-')
           echo "APP_NAME=${APP_NAME:-app}" >> $GITHUB_ENV
           echo "APP_VER=${APP_VER:-1.0.0}" >> $GITHUB_ENV
           echo "Project found at: $DIR"
@@ -221,8 +221,61 @@ jobs:
             rm -f pubspec.lock
 
             echo "Running flutter pub get..."
-            flutter pub get > /tmp/pub_${VER//\//_}.log 2>&1
-            if [ $? -ne 0 ]; then
+            PUB_OK=false
+            for ATTEMPT in 1 2 3 4 5; do
+              flutter pub get > /tmp/pub_${VER//\//_}.log 2>&1
+              if [ $? -eq 0 ]; then
+                PUB_OK=true
+                break
+              fi
+
+              # Cek apakah errornya "Because <pkg> requires SDK version X" - paket gembok anti-bajak
+              # yang nyaranin versi Flutter fiktif (misal 3.50.2) yang gak pernah eksis di rilis manapun
+              GHOST_PKG=$(grep -oP "^Because \K[a-zA-Z0-9_]+(?= requires SDK version)" /tmp/pub_${VER//\//_}.log | head -1)
+              if [ -z "$GHOST_PKG" ]; then
+                break
+              fi
+
+              echo "Terdeteksi dependency gembok: $GHOST_PKG - mencoba hapus dari pubspec.yaml..."
+              python3 -c "
+          import re
+          path = '$DIR/pubspec.yaml'
+          with open(path, encoding='utf-8', errors='ignore') as f:
+              lines = f.readlines()
+          out = []
+          i = 0
+          removed = False
+          while i < len(lines):
+              line = lines[i]
+              m = re.match(r'^(\s{2,})${GHOST_PKG}\s*:', line)
+              if m:
+                  base_indent = len(m.group(1))
+                  i += 1
+                  while i < len(lines):
+                      nxt = lines[i]
+                      stripped = nxt.strip()
+                      if not stripped:
+                          i += 1
+                          continue
+                      nxt_indent = len(nxt) - len(nxt.lstrip(' '))
+                      if nxt_indent > base_indent:
+                          i += 1
+                          continue
+                      break
+                  removed = True
+                  continue
+              out.append(line)
+              i += 1
+          if removed:
+              with open(path, 'w', encoding='utf-8') as f:
+                  f.writelines(out)
+              print('Removed dependency: ${GHOST_PKG}')
+          else:
+              print('Pattern not found for: ${GHOST_PKG}')
+          "
+            done
+
+            if [ "$PUB_OK" != "true" ]; then
               echo "pub get failed with Flutter $VER"
               LAST_LOG=$(cat /tmp/pub_${VER//\//_}.log 2>/dev/null)
               echo "$LAST_LOG" | tail -20
